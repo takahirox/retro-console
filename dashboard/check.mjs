@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import {access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {execFile} from "node:child_process";
+import {request} from "node:http";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {promisify} from "node:util";
@@ -288,7 +289,18 @@ try {
   await wait(s => /mapper/i.test(s.error || ""), "unsupported NES mapper error");
   await invalid("Unsupported.txt", "!", 400);
   await invalid("../escaped.nes", "!", 400);
-  await invalid("Too large.nes", Buffer.alloc(4 * 1024 * 1024 + 513), 413);
+  // The server rejects the declared size before reading the body. Send only the headers.
+  const oversized = await new Promise((resolve, reject) => {
+    const uploadRequest = request(dashboardURL + "/api/library", {
+      method: "POST", signal: AbortSignal.timeout(5_000),
+      headers: {...headers, "Content-Type": "application/octet-stream",
+        "X-ROM-Name": "Too%20large.nes", "Content-Length": 4 * 1024 * 1024 + 513}
+    }, resolve);
+    uploadRequest.on("error", reject);
+    uploadRequest.end();
+  });
+  oversized.resume();
+  assert.equal(oversized.statusCode, 413, "oversized ROM upload");
   assert.deepEqual((await state()).library, ["FC Controller.nes", "SFC Controller.sfc"]);
   await assert.rejects(access(".dev/dashboard/escaped.nes"), {code: "ENOENT"});
   await show("library");
@@ -299,16 +311,31 @@ try {
     await copyFile(resolve(fixtureDir, "FC Controller.nes"), longFile);
     await upload("library-file", longFile);
     await wait(s => s.library.includes(longName) && !s.busy, "long filename import");
+    await show("cartridge");
+    await upload("cartridge-file", longFile);
+    await wait(s => s.cartridge === longName && !s.busy, "long filename cartridge insertion");
   } finally {
     await rm(uploadDir, {recursive: true});
   }
+  await show("library");
   await launchLibrary(longName);
   await until(async () => await ui("#game-name") === longName, "long filename in the viewport footer");
   await video("100,176,255");
-  await checkLayout(["#game-frame", "#fullscreen"]);
-  assert(await app.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth"),
-         "long ROM filename must not cause horizontal scrolling");
-  console.log("Long ROM filename kept frame size and Fullscreen visible without horizontal scrolling");
+  console.log("Oversized upload returned HTTP 413, preserved the library, and a later valid ROM launched");
+  for (const [panel, controls] of [
+    ["library", ['#panel-library [data-panel="cartridge"]']],
+    ["cartridge", ['[data-action="play-cartridge"]', '[data-action="eject"]']]
+  ]) {
+    await show(panel);
+    await until(async () => await ui(`#panel-${panel} .cartridge-name`) === longName,
+      "long cartridge filename in the " + panel + " panel");
+    await checkLayout(["#game-frame", "#fullscreen", ...controls]);
+    assert(await app.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth"),
+           "long ROM filename must not cause horizontal scrolling in the " + panel + " panel");
+  }
+  await action("eject");
+  await wait(s => !s.cartridge && s.game?.name === longName && !s.busy, "eject while a digital game runs");
+  console.log("Long ROM filename kept viewport and cartridge controls visible without horizontal scrolling");
 
   await show("audio");
   await app.click("#mute");
@@ -367,9 +394,11 @@ try {
   await status(404, "/api/session", {}, lanURL);
   await status(403, "/api/action", {method: "POST", headers, body: "{}"}, lanURL);
   await status(403, "/api/feed", {}, lanURL);
+  const remoteURL = await until(async () => {
+    const url = await app.evaluate('document.querySelector("#viewer-url").value');
+    return url && new URL(url).origin === lanURL && url;
+  }, "LAN viewer URL displayed in the dashboard");
   const phone = await newPage(true);
-  const remoteURL = await app.evaluate('document.querySelector("#viewer-url").value');
-  assert.equal(new URL(remoteURL).origin, lanURL);
   await phone.call("Page.navigate", {url: remoteURL});
   await video("100,176,255", phone, "#watch-screen");
   await phone.click("#speaker");
