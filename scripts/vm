@@ -10,7 +10,8 @@ ssh_port=${SSH_PORT:-2222}
 guest=console@127.0.0.1
 
 ssh_guest() {
-    ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+    # Let the dashboard close the SSH connection by terminating its subprocess.
+    exec ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
         -o UserKnownHostsFile="$vm_dir/known_hosts" -o ConnectTimeout=5 \
         -i "$vm_dir/id_ed25519" -p "$ssh_port" "$guest" "$@"
 }

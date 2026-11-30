@@ -9,6 +9,7 @@ import os
 import queue
 import re
 import secrets
+import selectors
 import socket
 import stat
 import struct
@@ -22,6 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 VM = ROOT / "scripts/vm"
 MAX_ROM = 4 * 1024 * 1024 + 512
+GUEST_REQUEST_TIMEOUT = 20
 GUEST_HEADER = struct.Struct(">HHIBf")
 BUTTONS = ("South", "East", "West", "North", "L", "R", "Select", "Start",
            "Up", "Down", "Left", "Right")
@@ -93,6 +95,7 @@ class Guest:
             [VM, "ssh", "cd retro-console && exec target/release/retro-console --dashboard"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, env=owner.env,
         )
+        os.set_blocking(self.process.stdin.fileno(), False)
         self.writes = threading.Lock()
         self.pending = None
         self.ready = threading.Event()
@@ -118,9 +121,13 @@ class Guest:
                         self.ready.set()
                     elif kind in (b"A", b"E"):
                         with self.owner.changed:
+                            if self.closed.is_set():
+                                return
                             if self.pending is None:
                                 raise ValueError("Unexpected reply from guest")
-                            response, complete = self.pending
+                            response, complete, deadline = self.pending
+                            if time.monotonic() >= deadline:
+                                continue
                             self.pending = None
                             if kind == b"A" and complete:
                                 complete()
@@ -130,40 +137,79 @@ class Guest:
         except (OSError, EOFError, ValueError, struct.error) as exc:
             error = str(exc)
         finally:
-            with self.owner.changed:
-                self.closed.set()
-                if self.pending:
-                    self.pending[0].put(error)
-                    self.pending = None
-                self.ready.set()
-                self.owner.guest_lost(self, error)
+            self.disconnect(error)
 
-    def write(self, packet):
-        with self.writes:
+    def disconnect(self, error):
+        with self.owner.changed:
+            self.closed.set()
+            if self.pending:
+                self.pending[0].put(error)
+                self.pending = None
+            self.ready.set()
+            self.owner.guest_lost(self, error)
+
+    def write(self, packet, deadline):
+        if not self.writes.acquire(timeout=max(0, deadline - time.monotonic())):
+            raise TimeoutError
+        try:
             if self.closed.is_set():
                 raise RuntimeError("Guest console is disconnected")
-            self.process.stdin.write(packet)
-            self.process.stdin.flush()
+            fd = self.process.stdin.fileno()
+            remaining = memoryview(packet)
+            with selectors.DefaultSelector() as selector:
+                selector.register(fd, selectors.EVENT_WRITE)
+                while remaining:
+                    timeout = deadline - time.monotonic()
+                    if timeout <= 0 or not selector.select(timeout):
+                        raise TimeoutError
+                    try:
+                        remaining = remaining[os.write(fd, remaining):]
+                    except BlockingIOError:
+                        continue
+        finally:
+            self.writes.release()
+
+    def send_input(self, mask):
+        if not self.writes.acquire(blocking=False):
+            return False
+        try:
+            if self.closed.is_set():
+                return False
+            # A packet this small is written atomically or retried on the next poll.
+            os.write(self.process.stdin.fileno(), struct.pack(">cH", b"I", mask))
+            return True
+        except OSError:
+            return False
+        finally:
+            self.writes.release()
 
     def request(self, packet, complete=None):
+        deadline = time.monotonic() + GUEST_REQUEST_TIMEOUT
         response = queue.Queue()
         with self.owner.changed:
             if self.closed.is_set():
                 raise RuntimeError("Guest console is disconnected")
-            self.pending = response, complete
+            self.pending = response, complete, deadline
         try:
-            self.write(packet)
-            result = response.get(timeout=20)
+            self.write(packet, deadline)
+            result = response.get(timeout=max(0, deadline - time.monotonic()))
         except (OSError, queue.Empty) as exc:
-            self.close()
-            raise RuntimeError("Guest console did not answer") from exc
+            error = ("Guest console request timed out" if isinstance(exc, (TimeoutError, queue.Empty))
+                     else "Could not write to the guest console")
+            # A partial packet leaves this SSH channel unusable.
+            self.close(error=error)
+            raise RuntimeError(error) from exc
         if result is not None:
             raise ValueError(result)
 
-    def close(self):
-        # Closing the SSH channel lets the guest exit on EOF.
+    def close(self, *, error=None):
+        if error:
+            self.disconnect(error)
         if self.process.poll() is None:
-            self.process.terminate()
+            if error:
+                self.process.kill()
+            else:
+                self.process.terminate()
             try:
                 self.process.wait(timeout=3)
             except subprocess.TimeoutExpired:
@@ -419,19 +465,10 @@ class Dashboard:
                     self.set_input(0, ())
                 guest = self.guest
                 mask = self.input_mask
-            if (guest and not guest.closed.is_set()
-                    and (sent != (guest, mask) or (mask and now >= repeat_at))):
-                # Never let a large ROM upload delay release/status processing on the host.
-                if guest.writes.acquire(blocking=False):
-                    try:
-                        guest.process.stdin.write(struct.pack(">cH", b"I", mask))
-                        guest.process.stdin.flush()
-                        sent = (guest, mask)
-                        repeat_at = now + .25
-                    except (OSError, ValueError):
-                        pass
-                    finally:
-                        guest.writes.release()
+            if (guest and (sent != (guest, mask) or (mask and now >= repeat_at))
+                    and guest.send_input(mask)):
+                sent = (guest, mask)
+                repeat_at = now + .25
 
     def set_input(self, mask, devices):
         with self.changed:
