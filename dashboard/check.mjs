@@ -1,8 +1,9 @@
 // Run against a fresh dashboard and an isolated Chrome DevTools instance.
 import assert from "node:assert/strict";
-import {access, mkdir, readFile, writeFile} from "node:fs/promises";
+import {access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {execFile} from "node:child_process";
 import {createServer} from "node:net";
+import {tmpdir} from "node:os";
 import {promisify} from "node:util";
 import {setTimeout as delay} from "node:timers/promises";
 import {resolve} from "node:path";
@@ -150,11 +151,21 @@ try {
   assert.match(marker, /^dashboard-check\.[A-Za-z0-9]{8}$/);
   console.log("Recovered from an occupied SSH port, booted AArch64, and read guest CPU / RAM");
 
-  const upload = async (id, name) => {
+  const upload = async (id, file) => {
     await app.call("DOM.enable");
     const {root} = await app.call("DOM.getDocument");
     const {nodeId} = await app.call("DOM.querySelector", {nodeId: root.nodeId, selector: "#" + id});
-    await app.call("DOM.setFileInputFiles", {nodeId, files: [resolve(fixtureDir, name)]});
+    await app.call("DOM.setFileInputFiles", {nodeId, files: [resolve(fixtureDir, file)]});
+  };
+  const launchLibrary = async (name) => {
+    await until(() => app.evaluate(`(() => {
+      const list = document.querySelector("#rom-list");
+      if (![...list.options].some(option => option.value === ${JSON.stringify(name)})) return false;
+      list.value = ${JSON.stringify(name)};
+      return true;
+    })()`), "library option visible in the dashboard");
+    await action("play-library");
+    await wait(s => s.game?.source === "library" && s.game.name === name && !s.busy, "digital game launch");
   };
   const pixel = (page, selector, inside = false) => page.evaluate(`(() => {
     const doc = ${inside} ? document.querySelector('#phone').contentDocument : document;
@@ -255,14 +266,7 @@ try {
     await show("library");
     await upload("library-file", name);
     await wait(s => s.library.includes(name) && !s.busy, "browser library import");
-    await until(() => app.evaluate(`(() => {
-      const list = document.querySelector("#rom-list");
-      if (![...list.options].some(option => option.value === ${JSON.stringify(name)})) return false;
-      list.value = ${JSON.stringify(name)};
-      return true;
-    })()`), "library option visible in the dashboard");
-    await action("play-library");
-    await wait(s => s.game?.source === "library" && s.game.name === name && !s.busy, "digital game launch");
+    await launchLibrary(name);
     await video(initial);
     if (name.endsWith(".sfc")) await capture("dashboard-sfc.png", initial, "#panel-library");
     console.log(name + ": cartridge and library launch, viewport aspect, reset, eject and keyboard/gamepad colors passed");
@@ -288,9 +292,23 @@ try {
   assert.deepEqual((await state()).library, ["FC Controller.nes", "SFC Controller.sfc"]);
   await assert.rejects(access(".dev/dashboard/escaped.nes"), {code: "ENOENT"});
   await show("library");
-  await app.evaluate('document.querySelector("#rom-list").value = "FC Controller.nes"');
-  await action("play-library");
+  const longName = "W".repeat(228) + ".nes";
+  const uploadDir = await mkdtemp(resolve(tmpdir(), "retro-console-"));
+  try {
+    const longFile = resolve(uploadDir, longName);
+    await copyFile(resolve(fixtureDir, "FC Controller.nes"), longFile);
+    await upload("library-file", longFile);
+    await wait(s => s.library.includes(longName) && !s.busy, "long filename import");
+  } finally {
+    await rm(uploadDir, {recursive: true});
+  }
+  await launchLibrary(longName);
+  await until(async () => await ui("#game-name") === longName, "long filename in the viewport footer");
   await video("100,176,255");
+  await checkLayout(["#game-frame", "#fullscreen"]);
+  assert(await app.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth"),
+         "long ROM filename must not cause horizontal scrolling");
+  console.log("Long ROM filename kept frame size and Fullscreen visible without horizontal scrolling");
 
   await show("audio");
   await app.click("#mute");
@@ -387,7 +405,7 @@ try {
   await wait(s => !s.game && !s.frame && !s.busy, "stop game");
   await action("restart");
   await wait(s => s.busy === "Restart VM", "VM restart requested");
-  await wait(s => s.phase === "Running" && !s.busy && s.library.length === 2, "restart and persistent library", 120_000);
+  await wait(s => s.phase === "Running" && !s.busy && s.library.length === 3, "restart and persistent library", 120_000);
   const {stdout: persisted} = await ssh("cat " + marker + " && rm " + marker);
   assert.equal(persisted, "dashboard-restart");
   await action("shutdown");
