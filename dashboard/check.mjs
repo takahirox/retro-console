@@ -441,6 +441,38 @@ try {
 
   await action("stop");
   await wait(s => !s.game && !s.frame && !s.busy, "stop game");
+
+  const {stdout: consolePidOutput} = await ssh('pgrep -u "$(id -u)" -x retro-console');
+  const consolePid = consolePidOutput.trim();
+  assert.match(consolePid, /^[1-9][0-9]*$/, "one running guest console");
+  const stallDir = await mkdtemp(resolve(tmpdir(), "retro-console-stall-"));
+  try {
+    const stalledRom = resolve(stallDir, "Stalled.nes");
+    await writeFile(stalledRom, Buffer.alloc(4 * 1024 * 1024));
+    await show("cartridge");
+    // Stop the guest reader so the upload fills the SSH channel and blocks the host pipe.
+    await ssh("kill -STOP " + consolePid);
+    await upload("cartridge-file", stalledRom);
+    const recoveryButtons = () => app.evaluate(`["shutdown", "restart"].map(action =>
+      document.querySelector('[data-action="' + action + '"]').disabled)`);
+    await until(async () => await ui("#operation") === "Insert cartridge", "visible cartridge transfer");
+    assert.deepEqual(await recoveryButtons(), [true, true], "VM controls disabled during upload");
+    await wait(s => s.vm_running && !s.busy && !s.cartridge
+                  && s.error?.includes("Insert cartridge: Guest console request timed out"),
+               "stalled transfer timed out without inserting the cartridge", 22_000);
+    await until(async () => (await ui("#error"))?.includes("Guest console request timed out")
+                           && await ui("#operation") === "Idle"
+                           && (await recoveryButtons()).every(disabled => !disabled),
+                "visible transfer error, idle operation, and enabled VM recovery controls");
+  } finally {
+    try {
+      await ssh("kill -CONT " + consolePid + " 2>/dev/null || true");
+    } finally {
+      await rm(stallDir, {recursive: true});
+    }
+  }
+  console.log("Stalled cartridge transfer timed out, cleared the operation, and re-enabled VM recovery");
+
   await action("restart");
   await wait(s => s.busy === "Restart VM", "VM restart requested");
   await wait(s => s.phase === "Running" && !s.busy && s.library.length === 3, "restart and persistent library", 120_000);
