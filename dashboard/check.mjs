@@ -190,14 +190,17 @@ try {
     const value = await page.evaluate("document.querySelector(" + JSON.stringify(selector) + ").textContent");
     return Number(value.match(/Output ([0-9.]+)%/)?.[1] || 0);
   };
-  const checkLayout = async (selectors) => {
-    const result = await app.evaluate(`(${JSON.stringify(selectors)}).map(selector => {
-      const element = document.querySelector(selector);
-      const r = element.getBoundingClientRect();
-      const fits = r.width > 0 && r.height > 0 && r.x >= 0 && r.y >= 0
-        && r.right <= innerWidth && r.bottom <= innerHeight;
-      return {selector, fits, bounds: [r.left, r.top, r.right, r.bottom]};
-    })`);
+  const checkLayout = async (selectors, insidePreview = false) => {
+    const result = await app.evaluate(`(() => {
+      const doc = ${insidePreview} ? document.querySelector("#phone").contentDocument : document;
+      const {clientWidth, clientHeight} = doc.documentElement;
+      return (${JSON.stringify(selectors)}).map(selector => {
+        const r = doc.querySelector(selector).getBoundingClientRect();
+        const fits = r.width > 0 && r.height > 0 && r.left >= 0 && r.top >= 0
+          && r.right <= clientWidth && r.bottom <= clientHeight;
+        return {selector, fits, bounds: [r.left, r.top, r.right, r.bottom]};
+      });
+    })()`);
     assert(result.every(element => element.fits), JSON.stringify(result.filter(element => !element.fits)));
   };
   const checkAspect = async () => {
@@ -320,7 +323,10 @@ try {
   await show("library");
   await launchLibrary(longName);
   await until(async () => await ui("#game-name") === longName, "long filename in the viewport footer");
+  await until(async () => await ui(".metrics .cartridge-name") === longName,
+    "long cartridge filename in the runtime monitor");
   await video("100,176,255");
+  await video("100,176,255", app, "#watch-screen", true);
   console.log("Oversized upload returned HTTP 413, preserved the library, and a later valid ROM launched");
   for (const [panel, controls] of [
     ["library", ['#panel-library [data-panel="cartridge"]']],
@@ -329,13 +335,16 @@ try {
     await show(panel);
     await until(async () => await ui(`#panel-${panel} .cartridge-name`) === longName,
       "long cartridge filename in the " + panel + " panel");
-    await checkLayout(["#game-frame", "#fullscreen", ...controls]);
+    await checkLayout([
+      "#game-frame", "#fullscreen", ...controls, ".metrics", ".phone-card", "#preview-toggle", "#phone"
+    ]);
+    await checkLayout([".watch", "#connect", "#speaker"], true);
     assert(await app.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth"),
            "long ROM filename must not cause horizontal scrolling in the " + panel + " panel");
   }
   await action("eject");
   await wait(s => !s.cartridge && s.game?.name === longName && !s.busy, "eject while a digital game runs");
-  console.log("Long ROM filename kept viewport and cartridge controls visible without horizontal scrolling");
+  console.log("Long ROM filename kept the viewport, cartridge controls, and full phone preview visible at 1440×900");
 
   await show("audio");
   await app.click("#mute");
