@@ -1,6 +1,8 @@
 # retro-console
 
-retro-console is in initial development.
+Play local FC/NES and SFC/SNES cartridges on a virtual ARM console with keyboard controls and audio.
+
+- [Virtual console guide](docs/virtual-console.md) covers QEMU setup, controls, original test cartridges, validation, and the Raspberry Pi deployment path.
 
 ## Contributing
 
