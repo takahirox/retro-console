@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Retro Console · Stream Receiver</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/watch.js"></script>
+</head>
+<body class="receiver">
+  <section class="watch">
+    <header><strong>Retro Console</strong><span id="receiver-status" role="status">Waiting for stream</span></header>
+    <div id="stage" class="stage">
+      <canvas id="watch-screen" hidden aria-label="Live emulator output"></canvas>
+      <div id="game-placeholder" class="placeholder"><small>Waiting for video</small></div>
+    </div>
+    <div class="watch-controls"><button id="connect">Disconnect</button><button id="speaker">Enable audio</button></div>
+    <footer id="transfer">Frame and transfer statistics unavailable</footer>
+    <footer id="output">Audio output disabled</footer>
+  </section>
+</body>
+</html>
