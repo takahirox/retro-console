@@ -1,8 +1,15 @@
 # retro-console
 
-Play local FC/NES and SFC/SNES cartridges on a virtual ARM console with keyboard controls and audio.
+Play FC/NES and SFC/SNES cartridges in an AArch64 Linux virtual console. The developer dashboard on Apple Silicon macOS manages QEMU, virtual cartridges and the digital ROM library, game input, and browser streaming from the Rust console.
 
-- [Virtual console guide](docs/virtual-console.md) covers QEMU setup, controls, original test cartridges, validation, and the Raspberry Pi deployment path.
+After [first-time VM setup](docs/virtual-console.md#first-time-dashboard-setup), launch the dashboard from the repository root.
+
+```sh
+scripts/dashboard
+```
+
+- [Virtual console guide](docs/virtual-console.md) covers setup, the SDL command-line workflow, controls, architecture, and the Raspberry Pi deployment path.
+- [Dashboard screenshots and validation](docs/virtual-console.md#dashboard-validation) show the original FC and SFC fixtures running in QEMU.
 
 ## Contributing
 

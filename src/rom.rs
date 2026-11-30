@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-const MAX_ROM_BYTES: usize = 4 * 1024 * 1024 + 512;
+pub const MAX_ROM_BYTES: usize = 4 * 1024 * 1024 + 512;
 
 #[derive(Clone, Copy)]
 pub enum System {
@@ -13,6 +13,18 @@ pub enum System {
 pub struct RomImage {
     pub system: System,
     pub bytes: Vec<u8>,
+}
+
+impl RomImage {
+    pub fn from_bytes(name: &Path, bytes: Vec<u8>) -> Result<Self, String> {
+        if bytes.len() > MAX_ROM_BYTES {
+            return Err(format!("ROM is too large: {}", name.display()));
+        }
+        Ok(Self {
+            system: system(name)?,
+            bytes,
+        })
+    }
 }
 
 /// A picker can enumerate and read cartridges from any provider. The emulator only sees
@@ -50,15 +62,12 @@ impl FileRoms {
     }
 
     pub fn read(path: &Path) -> Result<RomImage, String> {
-        let system = system(path)?;
+        system(path)?;
         let mut bytes = Vec::new();
         File::open(path)
             .and_then(|file| file.take(MAX_ROM_BYTES as u64 + 1).read_to_end(&mut bytes))
             .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
-        if bytes.len() > MAX_ROM_BYTES {
-            return Err(format!("ROM is too large: {}", path.display()));
-        }
-        Ok(RomImage { system, bytes })
+        RomImage::from_bytes(path, bytes)
     }
 }
 
