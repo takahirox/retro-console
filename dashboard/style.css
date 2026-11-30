@@ -55,6 +55,10 @@ main, .side { display: grid; gap: 12px; min-width: 0; }
 .card-head h1, .card-head h2, .card-foot strong { color: var(--text); }
 .card-head { border-bottom: 1px solid var(--line); }
 .card-foot, #operation, .control-panel small { font-size: 12px; }
+#game-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#game-frame, #fullscreen { flex-shrink: 0; }
 .stage { display: grid; place-items: center; background: #0a0e15; min-width: 0; overflow: hidden; }
 .viewport .stage { height: clamp(310px, 43vh, 520px); margin: 8px 8px 0; border-radius: 5px; }
 .viewport .stage:fullscreen { height: 100%; margin: 0; }
