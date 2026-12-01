@@ -11,9 +11,12 @@ fixture="$(realpath "$fixture")"
 netns=retro-ap-client
 profile=Retro-Test
 psk=QemuLab2026-p
+modprobe mac80211_hwsim
+station="$(readlink -e /sys/class/net/wlan1/phy80211)"
+station="${station##*/}"
 scratch="$(mktemp -d)"
-station="$(basename "$(readlink -f /sys/class/net/wlan1/phy80211)")"
-test -d "/sys/class/ieee80211/$station"
+browser_dir=
+browser_pid=
 export RETRO_CHECK_TOKEN_FILE="$token_file"
 
 action() {
@@ -37,10 +40,12 @@ cleanup() {
     DISPLAY=:0 XAUTHORITY=/run/retro-display/Xauthority xdotool keyup z 2>/dev/null || true
     [ ! -f "$scratch/wpa.pid" ] || kill "$(cat "$scratch/wpa.pid")" 2>/dev/null || true
     for pid in $(ip netns pids "$netns" 2>/dev/null); do kill "$pid" 2>/dev/null || true; done
+    [ -z "$browser_pid" ] || wait "$browser_pid" 2>/dev/null || true
     ip netns delete "$netns" 2>/dev/null || true
     nmcli radio wifi on
     action ap-stop 200 >/dev/null || true
     rm -rf "$scratch"
+    [ -z "$browser_dir" ] || rm -rf "$browser_dir"
 }
 trap cleanup EXIT
 action ap-stop 200
@@ -84,48 +89,45 @@ CLIENT
 chmod +x "$scratch/dhcp"
 timeout 20 ip netns exec "$netns" udhcpc -n -q -i wlan1 -s "$scratch/dhcp"
 ip -n "$netns" -4 -brief addr show wlan1 | grep -E "192\.168\.77\.[0-9]+/24"
-test -z "$(ip -n "$netns" route show default)"
+test -z "$(ip -n "$netns" -4 route show default)"
+test -z "$(ip -n "$netns" -6 route show default)"
+ip -n "$netns" route get 192.168.77.1 | grep -w 'dev wlan1'
 iw dev wlan0 station dump | awk '/Station|authorized/ {print}'
 
-action sharing 200 '{"enabled":true}'
-env PYTHONPATH=tests ip netns exec "$netns" python3 - "$fixture" <<'PY'
-import os
-import sys
-from pathlib import Path
-from product_check import Product, compare
+browser_dir="$(mktemp -d)"
+chown console "$browser_dir"
+rom="Wi-Fi FC Controller ${browser_dir##*.}.nes"
+install -o console -m 600 "$fixture" "$browser_dir/$rom"
+# Chromium and its DevTools client both run inside the station namespace.
+ip netns exec "$netns" runuser -u console -- chromium --headless --no-sandbox \
+    --disable-background-networking --disable-dev-shm-usage --no-first-run --no-proxy-server \
+    --remote-debugging-port=0 --user-data-dir="$browser_dir/profile" about:blank \
+    > "$scratch/chromium.log" 2>&1 &
+browser_pid=$!
+for _ in $(seq 1 75); do
+    [ ! -s "$browser_dir/profile/DevToolsActivePort" ] || break
+    kill -0 "$browser_pid" 2>/dev/null || break
+    sleep 0.2
+done
+if ! read -r debug_port < "$browser_dir/profile/DevToolsActivePort"; then
+    tail -20 "$scratch/chromium.log" >&2
+    exit 1
+fi
+DISPLAY=:0 XAUTHORITY=/run/retro-display/Xauthority \
+    ip netns exec "$netns" timeout 120 node dashboard/check.mjs --ap "http://127.0.0.1:$debug_port" \
+        http://192.168.77.1:8080 "$token_file" "$browser_dir/$rom"
 
-url = "http://192.168.77.1:8080"
-product = Product(url, Path(os.environ["RETRO_CHECK_TOKEN_FILE"]).read_text().strip())
-name = "Wi-Fi FC Controller.nes"
-product.request("/api/state", token="invalid", expect=403)
-product.upload(name, Path(sys.argv[1]).read_bytes(), token="invalid", expect=403)
-if name not in product.state()["library"]:
-    product.upload(name, Path(sys.argv[1]).read_bytes())
-product.action("launch", name=name)
-compare(product, product.state()["viewer"], (100, 176, 255))
-print("Isolated WLAN station authorized upload and decoded FC frames over the guest AP")
-PY
-# Trigger real X11 keyboard input while the namespace client reads the same game.
-DISPLAY=:0 XAUTHORITY=/run/retro-display/Xauthority xdotool keydown z
-env PYTHONPATH=tests ip netns exec "$netns" python3 - <<'PY'
-import os
-from pathlib import Path
-from product_check import Product, compare
-app = Product("http://192.168.77.1:8080", Path(os.environ["RETRO_CHECK_TOKEN_FILE"]).read_text().strip())
-compare(app, app.state()["viewer"], (92, 228, 48), sound=True)
-print("Isolated WLAN station decoded input-dependent frames and FC PCM")
-PY
-DISPLAY=:0 XAUTHORITY=/run/retro-display/Xauthority xdotool keyup z
 action sharing 200 '{"enabled":false}'
 action ap-stop 200
 action state | grep '"active": false'
-env PYTHONPATH=tests python3 - <<'PY'
+env PYTHONPATH=tests python3 - "$rom" <<'PY'
 import os
+import sys
 from pathlib import Path
 from product_check import Product
 app = Product("http://127.0.0.1:8080", Path(os.environ["RETRO_CHECK_TOKEN_FILE"]).read_text().strip())
 status = app.state()
-assert status["game"] == "Wi-Fi FC Controller.nes" and not status["sharing"]
+assert status["game"] == sys.argv[1] and not status["sharing"]
 app.action("stop")
 print("Disabling sharing and stopping the AP preserved the local game session")
 PY
