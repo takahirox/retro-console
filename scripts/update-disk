@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Make a FAT update medium from an already signed directory on an AArch64 Linux builder.
+set -euo pipefail
+test "$(id -u)" = 0
+source_dir="$(realpath "${1:?Pass the signed bundle directory}")"
+output="$(realpath -m "${2:?Pass an output image file}")"
+test -s "$source_dir/release.json"
+test -s "$source_dir/release.sig"
+test ! -e "$output"
+scratch="$(mktemp -d)"
+temporary="$(mktemp "$output.partial.XXXXXX")"
+cleanup() {
+    if mountpoint -q "$scratch"; then umount "$scratch"; fi
+    rmdir "$scratch"
+    if [ -n "$temporary" ]; then rm -f "$temporary"; fi
+}
+trap cleanup EXIT
+kib="$(du -sk "$source_dir" | cut -f1)"
+truncate -s "$(( (kib + 65536) * 1024 ))" "$temporary"
+mkfs.vfat -n RETROUPDATE "$temporary" >/dev/null
+mount -o loop,nodev,nosuid,noexec "$temporary" "$scratch"
+cp -R "$source_dir/." "$scratch/"
+umount "$scratch"
+chmod 644 "$temporary"
+mv -T "$temporary" "$output"
+temporary=

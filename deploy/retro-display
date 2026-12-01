@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+dir=/run/retro-display
+umask 077
+rm -f "$dir/Xauthority"
+touch "$dir/Xauthority"
+xauth -f "$dir/Xauthority" add :0 . "$(mcookie)"
+chgrp retro-console "$dir/Xauthority"
+chmod 640 "$dir/Xauthority"
+chmod 755 "$dir"
+exec /usr/lib/xorg/Xorg :0 vt7 -nolisten tcp -auth "$dir/Xauthority" -s 0 -dpms -noreset

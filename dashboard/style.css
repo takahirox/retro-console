@@ -115,3 +115,14 @@ iframe { width: 100%; height: 100%; border: 0; }
   nav { flex-flow: row wrap; }
   nav small { display: none; }
 }
+
+.developer {
+  max-width: 1240px; margin: 0 auto; padding: 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start;
+}
+.developer .card-head span { font-size: 12px; }
+.developer .pad { max-width: 360px; padding: 4px; margin-bottom: 8px; }
+.developer pre { margin: 0; overflow: auto; max-height: 240px; white-space: pre-wrap; }
+.developer-status { grid-column: 1 / -1; color: var(--danger); }
+.developer [aria-pressed="true"] { border-color: var(--danger); color: var(--danger); }
+@media (max-width: 760px) { .developer { grid-template-columns: 1fr; } }

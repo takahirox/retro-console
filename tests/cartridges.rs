@@ -130,3 +130,27 @@ fn rejects_missing_malformed_and_unsupported_roms() {
         .step(Controller::default())
         .unwrap();
 }
+
+#[test]
+fn original_fixtures_move_and_restore_battery_ram() {
+    let load =
+        |name, bytes| Game::load(RomImage::from_bytes(Path::new(name), bytes).unwrap()).unwrap();
+    let mut game = load(fixtures::MOTION_NAME, fixtures::motion());
+    let frames: Vec<_> = (0..12)
+        .map(|_| game.step(Controller::default()).unwrap().rgba.to_vec())
+        .collect();
+    assert!(frames[11] != frames[8]);
+    assert!(
+        frames[11]
+            .chunks_exact(4)
+            .any(|pixel| pixel == [92, 228, 48, 255])
+    );
+
+    let mut game = load(fixtures::BATTERY_NAME, fixtures::battery());
+    game.step(Controller::default()).unwrap();
+    let bytes = game.battery_save().unwrap().to_vec();
+    let mut restored = load(fixtures::BATTERY_NAME, fixtures::battery());
+    restored.restore_battery_save(&bytes).unwrap();
+    restored.step(Controller::default()).unwrap();
+    assert_eq!(restored.battery_save().unwrap()[0], bytes[0] + 1);
+}

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+profile=${1:-}
+root=${2:-/}
+engine=${3:-target/release/retro-console}
+case "$profile" in
+    qemu|pi) ;;
+    *) echo 'Usage: sudo scripts/install-product {qemu|pi} [root] [AArch64 executable]' >&2; exit 2 ;;
+esac
+test "$(id -u)" = 0
+readelf -h "$engine" | grep -q 'Machine:.*AArch64'
+install -d "$root/etc/retro-console" "$root/usr/lib/retro-console" \
+    "$root/opt/retro-console/releases" "$root/etc/systemd/system" "$root/etc/sudoers.d"
+systemd_dir="$root/etc/systemd/system"
+helper_dir="$root/usr/lib/retro-console"
+app_dir="$root/opt/retro-console"
+if [ -L "$app_dir/current" ]; then
+    echo 'Use a signed application update for an installed console.' >&2
+    exit 1
+fi
+
+stage="$(mktemp -d "$app_dir/releases/.factory-XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+chmod 755 "$stage"
+install -d "$stage/web"
+install -m 755 "$engine" "$stage/retro-console"
+install -m 644 product/*.py "$stage/"
+install -m 644 product/web/* dashboard/{media.js,style.css} "$stage/web/"
+printf '{"sequence":0,"version":"%s"}\n' "$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)" > "$stage/release.json"
+mv -T "$stage" "$app_dir/releases/r0"
+ln -s releases/r0 "$app_dir/current"
+
+install -m 755 deploy/{platform_control.py,retro-display} "$helper_dir/"
+install -m 644 deploy/update.py "$helper_dir/"
+install -m 644 deploy/retro-{console,display,recover,update}.service "$systemd_dir/"
+install -m 644 "deploy/$profile.json" "$root/etc/retro-console/platform.json"
+install -m 440 deploy/retro-console.sudoers "$root/etc/sudoers.d/retro-console"
+chroot "$root" /usr/sbin/visudo -cf /etc/sudoers.d/retro-console
+if ! chroot "$root" /usr/bin/id retro-console >/dev/null 2>&1; then
+    chroot "$root" /usr/sbin/useradd --system --user-group -G audio,input,video \
+        --home-dir /var/lib/retro-console --shell /usr/sbin/nologin retro-console
+fi
+
+if [ "$profile" = qemu ]; then
+    install -m 644 deploy/retro-virtual.service "$systemd_dir/"
+    install -m 644 deploy/{virtual.py,virtual-bus.conf} "$helper_dir/"
+    install -D -m 644 deploy/retro-virtual.conf "$root/etc/modules-load.d/retro-virtual.conf"
+    install -d "$systemd_dir/retro-console.service.d"
+    printf '[Unit]\nWants=retro-virtual.service\nAfter=retro-virtual.service\n' \
+        > "$systemd_dir/retro-console.service.d/qemu.conf"
+    systemctl --root="$root" enable retro-virtual.service
+else
+    install -D -m 644 deploy/90-retro-spi.rules "$root/etc/udev/rules.d/90-retro-spi.rules"
+fi
+systemctl --root="$root" enable retro-display.service retro-console.service

@@ -14,6 +14,8 @@ fn main() -> std::io::Result<()> {
     for (name, bytes) in [
         (fixtures::NES_NAME, fixtures::nes()),
         (fixtures::SNES_NAME, fixtures::snes()),
+        (fixtures::BATTERY_NAME, fixtures::battery()),
+        (fixtures::MOTION_NAME, fixtures::motion()),
     ] {
         let path = directory.join(name);
         std::fs::write(&path, bytes)?;

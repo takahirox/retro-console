@@ -1,0 +1,1 @@
+SUBSYSTEM=="spidev", KERNEL=="spidev0.0", GROUP="retro-console", MODE="0660"

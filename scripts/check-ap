@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Run as root inside a disposable product QEMU guest.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+test "$(id -u)" = 0
+python3 -c 'import json; assert json.load(open("/etc/retro-console/platform.json"))["profile"] == "qemu"'
+token_file=${1:?Pass a file containing the guest test management token}
+fixture=${2:?Pass the original FC fixture}
+token_file="$(realpath "$token_file")"
+fixture="$(realpath "$fixture")"
+netns=retro-ap-client
+profile=Retro-Test
+psk=QemuLab2026-p
+scratch="$(mktemp -d)"
+station="$(basename "$(readlink -f /sys/class/net/wlan1/phy80211)")"
+test -d "/sys/class/ieee80211/$station"
+export RETRO_CHECK_TOKEN_FILE="$token_file"
+
+action() {
+    PYTHONPATH=tests python3 - "$@" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+from product_check import Product
+app = Product("http://127.0.0.1:8080", Path(os.environ["RETRO_CHECK_TOKEN_FILE"]).read_text().strip())
+action = sys.argv[1]
+if action == "state":
+    print(json.dumps(app.state()["device"]["network"]))
+else:
+    expected = int(sys.argv[2])
+    values = json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
+    print(app.action(action, expect=expected, **values))
+PY
+}
+cleanup() {
+    DISPLAY=:0 XAUTHORITY=/run/retro-display/Xauthority xdotool keyup z 2>/dev/null || true
+    [ ! -f "$scratch/wpa.pid" ] || kill "$(cat "$scratch/wpa.pid")" 2>/dev/null || true
+    for pid in $(ip netns pids "$netns" 2>/dev/null); do kill "$pid" 2>/dev/null || true; done
+    ip netns delete "$netns" 2>/dev/null || true
+    nmcli radio wifi on
+    action ap-stop 200 >/dev/null || true
+    rm -rf "$scratch"
+}
+trap cleanup EXIT
+action ap-stop 200
+action ap-configure 200 '{"ssid":"Retro-Test","password":"QemuLab2026-p"}'
+nmcli radio wifi off
+action ap-start 400
+nmcli radio wifi on
+for _ in $(seq 1 25); do
+    state="$(nmcli -g GENERAL.STATE device show wlan0)"
+    [[ $state == "30 "* ]] && break
+    sleep 0.2
+done
+action ap-start 200
+iw dev wlan0 info | awk '/ssid|type AP|channel/ {print}'
+nmcli -g 802-11-wireless.mode,802-11-wireless-security.key-mgmt,ipv4.method,ipv4.addresses \
+    connection show retro-console-ap
+ip netns add "$netns"
+iw phy "$station" set netns name "$netns"
+ip -n "$netns" link set lo up
+ip -n "$netns" link set wlan1 up
+{
+    printf 'ctrl_interface=%s\n' "$scratch"
+    wpa_passphrase "$profile" "$psk" | sed '/#psk=/d'
+} > "$scratch/wpa.conf"
+ip netns exec "$netns" wpa_supplicant -B -P "$scratch/wpa.pid" -i wlan1 -c "$scratch/wpa.conf"
+for _ in $(seq 1 40); do
+    if ip netns exec "$netns" wpa_cli -p "$scratch" -i wlan1 status | grep -qx 'wpa_state=COMPLETED'; then
+        break
+    fi
+    sleep 0.2
+done
+ip netns exec "$netns" iw dev wlan1 link | awk '/Connected to|SSID:|freq:/ {print}'
+ip netns exec "$netns" wpa_cli -p "$scratch" -i wlan1 status | grep -x 'wpa_state=COMPLETED'
+# Apply just the assigned address. The test station has no default route or DNS relay.
+cat > "$scratch/dhcp" <<'CLIENT'
+#!/bin/sh
+case "$1" in
+    bound|renew) /usr/bin/ip addr replace "$ip/24" dev "$interface" ;;
+esac
+CLIENT
+chmod +x "$scratch/dhcp"
+timeout 20 ip netns exec "$netns" udhcpc -n -q -i wlan1 -s "$scratch/dhcp"
+ip -n "$netns" -4 -brief addr show wlan1 | grep -E "192\.168\.77\.[0-9]+/24"
+test -z "$(ip -n "$netns" route show default)"
+iw dev wlan0 station dump | awk '/Station|authorized/ {print}'
+
+action sharing 200 '{"enabled":true}'
+env PYTHONPATH=tests ip netns exec "$netns" python3 - "$fixture" <<'PY'
+import os
+import sys
+from pathlib import Path
+from product_check import Product, compare
+
+url = "http://192.168.77.1:8080"
+product = Product(url, Path(os.environ["RETRO_CHECK_TOKEN_FILE"]).read_text().strip())
+name = "Wi-Fi FC Controller.nes"
+product.request("/api/state", token="invalid", expect=403)
+product.upload(name, Path(sys.argv[1]).read_bytes(), token="invalid", expect=403)
+if name not in product.state()["library"]:
+    product.upload(name, Path(sys.argv[1]).read_bytes())
+product.action("launch", name=name)
+compare(product, product.state()["viewer"], (100, 176, 255))
+print("Isolated WLAN station authorized upload and decoded FC frames over the guest AP")
+PY
+# Trigger real X11 keyboard input while the namespace client reads the same game.
+DISPLAY=:0 XAUTHORITY=/run/retro-display/Xauthority xdotool keydown z
+env PYTHONPATH=tests ip netns exec "$netns" python3 - <<'PY'
+import os
+from pathlib import Path
+from product_check import Product, compare
+app = Product("http://192.168.77.1:8080", Path(os.environ["RETRO_CHECK_TOKEN_FILE"]).read_text().strip())
+compare(app, app.state()["viewer"], (92, 228, 48), sound=True)
+print("Isolated WLAN station decoded input-dependent frames and FC PCM")
+PY
+DISPLAY=:0 XAUTHORITY=/run/retro-display/Xauthority xdotool keyup z
+action sharing 200 '{"enabled":false}'
+action ap-stop 200
+action state | grep '"active": false'
+env PYTHONPATH=tests python3 - <<'PY'
+import os
+from pathlib import Path
+from product_check import Product
+app = Product("http://127.0.0.1:8080", Path(os.environ["RETRO_CHECK_TOKEN_FILE"]).read_text().strip())
+status = app.state()
+assert status["game"] == "Wi-Fi FC Controller.nes" and not status["sharing"]
+app.action("stop")
+print("Disabling sharing and stopping the AP preserved the local game session")
+PY
