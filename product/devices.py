@@ -232,7 +232,8 @@ class Devices:
             reader += f" {item['read']} / {item.get('total', '?')} bytes"
         update = self.update_status()
         password = [f"WPA2 passphrase {self.ap_password}"] if self.ap.get("active") and self.ap_password else []
-        return [bt, ap, *password, reader, *([update] if update else [])] + [
+        pending = ["Saved Wi-Fi settings apply on the next AP start"] if self.ap.get("pending") else []
+        return [bt, ap, *password, *pending, reader, *([update] if update else [])] + [
             f"{'Connected' if item['connected'] else 'Paired' if item['paired'] else 'Found'}: {item['name']}"
             for item in self.bt["devices"][:3]
         ] + ([self.message[:140]] if self.message else [])
@@ -275,7 +276,9 @@ class Devices:
                     raise ValueError("Use the local launcher to toggle the access point")
                 action = "ap-local"
             state = self.platform(action, payload if action == "ap-configure" else None)
-            self.ap_password = state.pop("password", None)
+            password = state.pop("password", None)
+            if password is not None or not state["active"]:
+                self.ap_password = password
             self.ap = state
             self.report(f"Access point {'active' if self.ap['active'] else 'stopped'}")
         elif action == "cartridge":

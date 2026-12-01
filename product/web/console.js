@@ -46,6 +46,8 @@ async function refresh() {
   $("native").textContent = state.controllers.length ? "Linux input: " + state.controllers.join(", ") : "";
   $("network").textContent = network.active ? network.ssid + " · http://" + network.address + ":8080"
     : network.error || (network.ssid ? network.ssid + " · stopped" : "Access point is off");
+  $("ap-start").disabled = network.active;
+  $("ap-pending").hidden = !network.pending;
   $("reader").textContent = reader.error || (reader.state === "reading"
     ? "Reading cartridge " + reader.read + " / " + (reader.total || "?") + " bytes"
     : reader.name || "");

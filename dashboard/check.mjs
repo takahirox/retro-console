@@ -8,11 +8,14 @@ import {promisify} from "node:util";
 import {setTimeout as delay} from "node:timers/promises";
 import {basename, extname, join, resolve} from "node:path";
 
-const [dashboardURL, debugURL, productURL, tokenFile, fixturePath, screenshots] = process.argv.slice(2);
-const apOnly = dashboardURL === "--ap";
-assert(fixturePath && (apOnly || screenshots), `Usage: node dashboard/check.mjs
+const [dashboardURL, debugURL, productURL, tokenFile, fixturePath, ...extra] = process.argv.slice(2);
+const apRejoin = dashboardURL === "--ap-rejoin";
+const apOnly = dashboardURL === "--ap" || apRejoin;
+const [screenshots] = apOnly ? [] : extra;
+assert(fixturePath && extra.length === (apRejoin ? 0 : apOnly ? 2 : 1), `Usage: node dashboard/check.mjs
   DASHBOARD DEVTOOLS PRODUCT TOKEN_FILE FIXTURE_DIR SCREENSHOTS
-  --ap DEVTOOLS PRODUCT TOKEN_FILE FC_FIXTURE`);
+  --ap DEVTOOLS PRODUCT TOKEN_FILE FC_FIXTURE NEW_SSID NEW_PASSPHRASE
+  --ap-rejoin DEVTOOLS PRODUCT TOKEN_FILE FC_FIXTURE`);
 // Debian Bookworm's Node uses the packaged WebSocket client.
 const WebSocket = globalThis.WebSocket ?? createRequire(import.meta.url)("ws");
 const exec = promisify(execFile);
@@ -146,9 +149,10 @@ async function openManagement() {
   if (apOnly) {
     const statuses = await product.evaluate(`Promise.all([
       fetch("/api/state", {headers: {Authorization: "Bearer invalid"}}),
-      fetch("/api/library", {method: "POST", headers: {"X-ROM-Name": "unauthorized.nes"}, body: "x"})
+      fetch("/api/library", {method: "POST", headers: {"X-ROM-Name": "unauthorized.nes"}, body: "x"}),
+      fetch("/api/action", {method: "POST", body: JSON.stringify({action: "ap-configure"})})
     ]).then(responses => responses.map(response => response.status))`);
-    assert.deepEqual(statuses, [403, 403]);
+    assert.deepEqual(statuses, [403, 403, 403]);
   }
   await until(async () => {
     if (!await product.evaluate('!!document.querySelector("#access").onsubmit')) {
@@ -220,9 +224,14 @@ async function fcAudio(phone) {
 }
 
 async function checkAP(product) {
-  const name = await importROM(product, fixturePath);
+  const name = apRejoin ? basename(fixturePath) : await importROM(product, fixturePath);
+  assert.equal((await productState()).device.network.pending, false);
   const phone = await openViewer();
-  await play(product, name);
+  if (apRejoin) {
+    assert.equal((await productState()).game, name);
+  } else {
+    await play(product, name);
+  }
   await video(phone, "100,176,255");
   await exec("xdotool", ["keydown", "z"]);
   try {
@@ -233,6 +242,19 @@ async function checkAP(product) {
   }
   await video(phone, "100,176,255");
   console.log("Isolated WLAN Chromium rejected unauthorized access and decoded changing FC frames and Web Audio");
+  if (!apRejoin) {
+    const [newSsid, newPassphrase] = extra;
+    const {ssid} = (await productState()).device.network;
+    assert.notEqual(ssid, newSsid);
+    await product.evaluate(`document.getElementById("ssid").value = ${JSON.stringify(newSsid)}`);
+    await form(product, "configure", "password", newPassphrase);
+    await until(() => product.evaluate('!document.getElementById("ap-pending").hidden'), "Wi-Fi save confirmation");
+    await action("ap-configure", {ssid, password: "short"}, 400);
+    const network = (await productState()).device.network;
+    assert(network.active && network.pending && network.ssid === ssid);
+    assert.equal((await productState()).game, name);
+    console.log("Management form saved Wi-Fi credentials while the station remained connected to the original AP");
+  }
 }
 
 async function checkDashboard(product, names, fcFixture) {

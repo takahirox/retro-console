@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 CONFIG = Path("/etc/retro-console/platform.json")
+PENDING = CONFIG.with_name("ap-pending.nmconnection")
 PROFILE = Path("/etc/NetworkManager/system-connections/retro-console-ap.nmconnection")
 AP_UUID = "ab943be2-9bc1-42bb-bcff-8bd8653f47e0"
 ADDRESS = "192.168.77.1"
@@ -65,7 +66,19 @@ def ap_status():
     profile = call(NM, "-t", "-e", "no", "-g", "802-11-wireless.ssid", "connection", "show",
                    AP_UUID, check=False)
     ssid = profile.stdout.strip() if profile.returncode == 0 else None
-    return {"active": active, "ssid": ssid, "address": ADDRESS if active else None}
+    return {"active": active, "ssid": ssid, "address": ADDRESS if active else None,
+            "pending": PENDING.is_file()}
+
+
+def write_profile(path, contents):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
+        try:
+            file.write(contents)
+            file.flush()
+            os.fsync(file.fileno())
+            os.replace(file.name, path)
+        finally:
+            Path(file.name).unlink(missing_ok=True)
 
 
 def ap_action(action, config, payload):
@@ -81,23 +94,24 @@ def ap_action(action, config, payload):
                                        if line.startswith("psk=")), None)
         return result
     if action == "ap-configure":
-        if ap_status()["active"]:
-            raise ValueError("Stop the access point before changing its settings")
         contents = profile_text(interface, payload.get("ssid"), payload.get("password"))
-        with tempfile.NamedTemporaryFile(mode="w", dir=PROFILE.parent, delete=False) as file:
-            try:
-                file.write(contents)
-                file.flush()
-                os.fsync(file.fileno())
-                os.replace(file.name, PROFILE)
-            finally:
-                Path(file.name).unlink(missing_ok=True)
-        call(NM, "connection", "load", str(PROFILE))
+        if ap_status()["active"]:
+            write_profile(PENDING, contents)
+        else:
+            write_profile(PROFILE, contents)
+            call(NM, "connection", "load", str(PROFILE))
+            PENDING.unlink(missing_ok=True)
     elif action == "ap-start":
+        state = ap_status()
+        if state["active"]:
+            return state
+        if state["pending"]:
+            write_profile(PROFILE, PENDING.read_text())
         if not PROFILE.is_file():
             raise ValueError("Configure the access point first")
         call(NM, "connection", "load", str(PROFILE))
         call(NM, "--wait", "20", "connection", "up", "uuid", AP_UUID, "ifname", interface)
+        PENDING.unlink(missing_ok=True)
     elif action == "ap-stop" and ap_status()["active"]:
         call(NM, "--wait", "10", "connection", "down", "uuid", AP_UUID)
     return ap_status()
