@@ -1,13 +1,21 @@
-// Run against a fresh dashboard and an isolated Chrome DevTools instance.
+// Exercise the dashboard via QEMU forwarding or the product via an isolated AP station.
 import assert from "node:assert/strict";
-import {mkdir, readFile, writeFile} from "node:fs/promises";
+import {copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {execFile} from "node:child_process";
+import {createRequire} from "node:module";
+import {tmpdir} from "node:os";
 import {promisify} from "node:util";
 import {setTimeout as delay} from "node:timers/promises";
-import {resolve} from "node:path";
+import {basename, extname, join, resolve} from "node:path";
 
-const [dashboardURL, debugURL, productURL, tokenFile, fixtureDir, screenshots] = process.argv.slice(2);
-assert(screenshots, "Usage: node dashboard/check.mjs DASHBOARD DEVTOOLS PRODUCT TOKEN_FILE FIXTURES SCREENSHOTS");
+const [dashboardURL, debugURL, productURL, tokenFile, fixturePath, screenshots] = process.argv.slice(2);
+const apOnly = dashboardURL === "--ap";
+assert(fixturePath && (apOnly || screenshots), `Usage: node dashboard/check.mjs
+  DASHBOARD DEVTOOLS PRODUCT TOKEN_FILE FIXTURE_DIR SCREENSHOTS
+  --ap DEVTOOLS PRODUCT TOKEN_FILE FC_FIXTURE`);
+// Debian Bookworm's Node uses the packaged WebSocket client.
+const WebSocket = globalThis.WebSocket ?? createRequire(import.meta.url)("ws");
+const exec = promisify(execFile);
 
 async function until(fn, description, timeout = 12_000) {
   const deadline = Date.now() + timeout;
@@ -108,11 +116,11 @@ const form = (page, form, input, value) => page.evaluate(`(() => {
   document.getElementById(${JSON.stringify(form)}).requestSubmit();
 })()`);
 const click = (page, id) => page.evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
-const upload = async (app, name, form) => {
+const upload = async (app, file, form) => {
   await app.call("DOM.enable");
   const {root} = await app.call("DOM.getDocument");
   const {nodeId} = await app.call("DOM.querySelector", {nodeId: root.nodeId, selector: "#rom"});
-  await app.call("DOM.setFileInputFiles", {nodeId, files: [resolve(fixtureDir, name)]});
+  await app.call("DOM.setFileInputFiles", {nodeId, files: [resolve(file)]});
   await app.evaluate(`document.getElementById(${JSON.stringify(form)}).requestSubmit()`);
 };
 const pixel = page => page.evaluate(`(() => {
@@ -132,9 +140,16 @@ const navigate = async (page, url, selector) => {
      && document.readyState === "complete"`), url.split("#")[0]);
 };
 
-try {
+async function openManagement() {
   const product = await newPage();
   await navigate(product, productURL, "#access");
+  if (apOnly) {
+    const statuses = await product.evaluate(`Promise.all([
+      fetch("/api/state", {headers: {Authorization: "Bearer invalid"}}),
+      fetch("/api/library", {method: "POST", headers: {"X-ROM-Name": "unauthorized.nes"}, body: "x"})
+    ]).then(responses => responses.map(response => response.status))`);
+    assert.deepEqual(statuses, [403, 403]);
+  }
   await until(async () => {
     if (!await product.evaluate('!!document.querySelector("#access").onsubmit')) {
       await navigate(product, productURL, "#access");
@@ -144,13 +159,25 @@ try {
     await delay(300);
     return product.evaluate('!document.querySelector("#management").hidden');
   }, "product management UI");
-  const names = ["FC Controller.nes", "SFC Controller.sfc"];
-  for (const name of names) {
-    await upload(product, name, "upload");
-    await until(async () => (await productState()).library.includes(name), name + " in guest library");
-    const message = await text(product, "notice");
-    assert(!message || message.includes("File exists"), message);
-  }
+  return product;
+}
+
+async function importROM(product, file) {
+  const name = basename(file);
+  assert(!(await productState()).library.includes(name), name + " already exists in guest library");
+  await upload(product, file, "upload");
+  await until(async () => {
+    const notice = await text(product, "notice");
+    assert(!notice, notice);
+    // The import form clears its file input only after a successful upload.
+    return await product.evaluate('document.getElementById("rom").files.length === 0')
+      && (await productState()).library.includes(name);
+  }, "browser uploaded " + name);
+  console.log("Browser imported previously absent ROM " + name);
+  return name;
+}
+
+async function openViewer() {
   await action("sharing", {enabled: true});
   const phone = await newPage(true);
   const viewingToken = (await productState()).viewer;
@@ -176,23 +203,51 @@ try {
     await delay(350);
     return await text(phone, "speaker") === "Mute";
   }, "audio enabled");
-  const play = async name => {
-    await product.evaluate(`document.getElementById("library").value = ${JSON.stringify(name)}`);
-    await click(product, "play");
-    await until(async () => (await productState()).game === name, "browser launch");
-  };
-  await play(names[0]);
-  await video(phone, "100,176,255");
-  const key = (name, duration = "80") =>
-    promisify(execFile)("scripts/qmp", ["key", name, duration], {timeout: 5000});
-  await key("z", "2000");
-  await video(phone, "92,228,48");
+  return phone;
+}
+
+async function play(product, name) {
+  await until(() => product.evaluate(`Array.from(document.getElementById("library").options)
+    .some(option => option.value === ${JSON.stringify(name)})`), "ROM in browser library");
+  await product.evaluate(`document.getElementById("library").value = ${JSON.stringify(name)}`);
+  await click(product, "play");
+  await until(async () => (await productState()).game === name, "browser launch");
+}
+
+async function fcAudio(phone) {
   await until(async () => Number((await text(phone, "output")).match(/Output ([0-9.]+)%/)?.[1]) > 1,
               "decoded FC audio");
-  await screenshot(phone, "product-viewer-fc.png");
-  await promisify(execFile)("scripts/qmp", ["screen", resolve(screenshots, "product-local-fc.png")]);
+}
+
+async function checkAP(product) {
+  const name = await importROM(product, fixturePath);
+  const phone = await openViewer();
+  await play(product, name);
   await video(phone, "100,176,255");
-  await play(names[1]);
+  await exec("xdotool", ["keydown", "z"]);
+  try {
+    await video(phone, "92,228,48");
+    await fcAudio(phone);
+  } finally {
+    await exec("xdotool", ["keyup", "z"]);
+  }
+  await video(phone, "100,176,255");
+  console.log("Isolated WLAN Chromium rejected unauthorized access and decoded changing FC frames and Web Audio");
+}
+
+async function checkDashboard(product, names, fcFixture) {
+  const phone = await openViewer();
+  await play(product, names[0]);
+  await video(phone, "100,176,255");
+  const key = (name, duration = "80") =>
+    exec("scripts/qmp", ["key", name, duration], {timeout: 5000});
+  await key("z", "2000");
+  await video(phone, "92,228,48");
+  await fcAudio(phone);
+  await screenshot(phone, "product-viewer-fc.png");
+  await exec("scripts/qmp", ["screen", resolve(screenshots, "product-local-fc.png")]);
+  await video(phone, "100,176,255");
+  await play(product, names[1]);
   await video(phone, "255,0,0");
   await key("z", "1200");
   await video(phone, "0,255,0");
@@ -200,7 +255,7 @@ try {
   await until(async () => (await productState()).game === names[1], "reset");
   await click(product, "stop");
   await until(async () => !(await productState()).game && !await pixel(phone), "stop blanks stream");
-  await play(names[0]);
+  await play(product, names[0]);
   await video(phone, "100,176,255");
   await action("sharing", {enabled: false});
   await until(async () => !await pixel(phone), "sharing off");
@@ -259,7 +314,7 @@ try {
   await click(dashboard, "drop");
   await until(async () => await text(dashboard, "controllers") === "None", "virtual link drop");
   await action("reconnect");
-  await upload(dashboard, names[0], "insert");
+  await upload(dashboard, fcFixture, "insert");
   await until(async () => !(await text(dashboard, "message")), "insert status");
   await delay(400);
   await action("cartridge");
@@ -284,6 +339,43 @@ try {
   await dev("remove");
   assert.equal((await fetch(dashboardURL + "/api/action", {method: "POST", body: "{}"})).status, 403);
   console.log("Dashboard used guest peripherals, raised actual pairing and CRC faults, showed guest metrics/journal and recovered service");
+
+  await click(dashboard, "power");
+  await until(async () => await text(dashboard, "vm") === "QEMU off", "dashboard poweroff", 60_000);
+  await click(dashboard, "boot");
+  await until(async () => await text(dashboard, "vm") === "QEMU running", "dashboard boot", 45_000);
+  await until(async () => {
+    try {
+      return (await productState()).library.length > 0;
+    } catch {
+      return false;
+    }
+  }, "product endpoint after cold boot", 75_000);
+  assert.deepEqual((await productState()).library, before);
+  console.log("Dashboard powered off QEMU and booted it again with the guest product and library available");
+}
+
+try {
+  const product = await openManagement();
+  if (apOnly) {
+    await checkAP(product);
+  } else {
+    const staging = await mkdtemp(join(tmpdir(), "retro-browser-"));
+    const suffix = basename(staging).split("-").at(-1);
+    const fixtures = ["FC Controller.nes", "SFC Controller.sfc"].map(name => resolve(fixturePath, name));
+    try {
+      const names = [];
+      for (const fixture of fixtures) {
+        const extension = extname(fixture);
+        const file = join(staging, `Browser ${basename(fixture, extension)} ${suffix}${extension}`);
+        await copyFile(fixture, file);
+        names.push(await importROM(product, file));
+      }
+      await checkDashboard(product, names, fixtures[0]);
+    } finally {
+      await rm(staging, {recursive: true, force: true});
+    }
+  }
 } finally {
   for (const {page, targetId} of pages) {
     page.socket.close();

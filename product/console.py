@@ -324,7 +324,11 @@ class Handler(BaseHTTPRequestHandler):
         self.dispatch(self.get)
 
     def get(self, path):
-        if path in FILES:
+        if path == "/api/health" and self.client_address[0] == "127.0.0.1":
+            self.app.request(b"T")
+            self.json(200, {"version": self.app.version,
+                            "sequence": self.app.release["sequence"] if self.app.release else None})
+        elif path in FILES:
             filename, mime = FILES[path]
             body = (ASSETS / filename).read_bytes()
             self.headers_for(200, mime + "; charset=utf-8", len(body))

@@ -5,10 +5,11 @@ import argparse
 import hashlib
 import subprocess
 import time
+import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
-from product_check import BATTERY, Product, check_until, qmp_key, see, vm
+from product_check import BATTERY, FC, Product, check_until, compare, qmp_key, vm
 
 
 def qmp(*args):
@@ -18,12 +19,20 @@ def qmp(*args):
 @contextmanager
 def medium(path):
     qmp("attach-update", str(path))
+    attached = True
+
+    def detach():
+        nonlocal attached
+        qmp("detach-update")
+        attached = False
+        check_until(lambda: b"RETROUPDATE" not in vm("ssh", "lsblk -no LABEL"), "USB removal")
+
     try:
         check_until(lambda: b"vfat" in vm("ssh", "lsblk -no FSTYPE,LABEL | grep RETROUPDATE || true"), "USB FAT")
-        yield
+        yield detach
     finally:
-        qmp("detach-update")
-        check_until(lambda: b"RETROUPDATE" not in vm("ssh", "lsblk -no LABEL"), "USB removal")
+        if attached:
+            detach()
 
 
 def local_power(key):
@@ -76,7 +85,7 @@ def main():
     status = product.state()
     initial_version = status["version"]
     library = status["library"]
-    assert BATTERY in library
+    assert BATTERY in library and FC in library
     previous_byte = save_byte(args.fixtures) or 0
     product.action("launch", name=BATTERY)
     check_until(lambda: save_byte(args.fixtures) == (previous_byte + 1) % 256, "first FC save")
@@ -93,13 +102,35 @@ def main():
     print(f"FC battery counter advanced {previous_byte} -> {expected} across reset and product-initiated reboot")
     product.action("stop")
 
+    markers = "/run/retro-update-status"
+    unit = "retro-update-removal-check"
+    vm("ssh", f"sudo rm -f {markers}/removal-reading {markers}/removal-resume")
+    try:
+        with medium(args.media / "valid.img") as detach:
+            vm("ssh", f'cd retro-console && sudo systemd-run --unit={unit} '
+               '--property=RuntimeDirectory=retro-update-status --property=RuntimeDirectoryPreserve=yes '
+               '/usr/bin/python3 "$PWD/tests/update_removal.py"')
+            check_until(lambda: vm("ssh", f"if sudo test -f {markers}/removal-reading; then printf reading; fi")
+                        == b"reading", "first payload chunk read from USB")
+            detach()
+            vm("ssh", f"sudo touch {markers}/removal-resume")
+            result(product, "Update failed")
+            assert "Timed out" not in product.state()["device"]["update"]
+        version(product, initial_version)
+        assert vm("ssh", "sudo test ! -e /opt/retro-console/trial.json && printf unstaged") == b"unstaged"
+        assert save_byte(args.fixtures) == expected and product.state()["library"] == library
+    finally:
+        vm("ssh", f"sudo systemctl stop {unit}.service && "
+           f"sudo rm -f {markers}/removal-reading {markers}/removal-resume")
+    print("Detached USB during a signed payload read; the installed version, ROMs and save survived")
+
     with medium(args.media / "valid.img"):
         local_update()
         version(product, "0.2.0")
         result(product, "Update installed")
     assert save_byte(args.fixtures) == expected
     assert product.state()["library"] == library
-    print("Guest mounted read-only QEMU USB FAT, verified Ed25519 and activated version 0.2.0")
+    print("Reattached the same USB FAT image, verified Ed25519 and activated version 0.2.0")
 
     for filename, expected_message in (("bad.img", "Invalid update signature"),
                                        ("incompatible.img", "Incompatible application update"),
@@ -115,6 +146,25 @@ def main():
     )
     print("Bad signature and incompatible bundle rejected; signed app that failed startup rolled back")
 
+    with medium(args.media / "broken-http.img"):
+        local_update()
+        result(product, "Updated application failed its startup check")
+        version(product, "0.2.0")
+    assert b"Web service unavailable:" in vm(
+        "ssh", "sudo journalctl -u retro-console -n 35 --no-pager -o cat",
+    )
+    assert vm("ssh", "readlink /opt/retro-console/current").strip() == b"releases/r1"
+    assert vm("ssh", "sudo test ! -e /opt/retro-console/trial.json && printf recovered") == b"recovered"
+    for page in ("/", "/watch"):
+        with urllib.request.urlopen(args.url + page, timeout=5) as response:
+            assert response.status == 200 and response.read()
+    product.action("sharing", enabled=True)
+    product.action("launch", name=FC)
+    compare(product, product.state()["viewer"], (100, 176, 255))
+    product.action("stop")
+    assert save_byte(args.fixtures) == expected and product.state()["library"] == library
+    print("Signed candidate with an occupied HTTP port rolled back and restored management and viewing endpoints")
+
     local_update()
     result(product, "Insert an update volume labeled RETROUPDATE")
     previous_boot = boot_id()
@@ -129,7 +179,7 @@ def main():
     version(product, "0.2.0")
     assert vm("ssh", "sudo test ! -e /opt/retro-console/trial.json && printf recovered") == b"recovered"
     assert save_byte(args.fixtures) == expected and product.state()["library"] == library
-    print("Removed USB before install and interrupted a staged activation; boot recovered r1 and preserved both data stores")
+    print("Missing USB was rejected; after interruption of a staged activation, reboot recovered r1 and preserved both data stores")
 
     local_power("f12")
     def off():

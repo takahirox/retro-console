@@ -3,6 +3,7 @@
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -100,9 +101,9 @@ def restart():
     subprocess.run(["/usr/bin/systemctl", "restart", "retro-console.service"], check=True, timeout=50)
 
 
-def healthy():
-    # Type=notify waits for the SDL engine's handshake. Require stable service
-    # and the same systemd activation throughout the observation interval.
+def healthy(manifest):
+    # Type=notify waits for SDL. Confirm the candidate also handles HTTP
+    # requests, then check that it is still the same systemd invocation.
     def invocation():
         return subprocess.check_output(
             ["/usr/bin/systemctl", "show", "retro-console.service", "-p", "InvocationID", "--value"],
@@ -111,6 +112,17 @@ def healthy():
 
     started = invocation()
     time.sleep(2)
+    connection = http.client.HTTPConnection("127.0.0.1", 8080, timeout=3)
+    try:
+        connection.request("GET", "/api/health")
+        response = connection.getresponse()
+        expected = {key: manifest[key] for key in ("version", "sequence")}
+        if response.status != 200 or json.loads(response.read(1024)) != expected:
+            return False
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
     return started and started == invocation() and subprocess.run(
         ["/usr/bin/systemctl", "is-active", "--quiet", "retro-console.service"], timeout=3,
     ).returncode == 0
@@ -167,7 +179,7 @@ def install(source):
     try:
         activate(name)
         restart()
-        if not healthy():
+        if not healthy(manifest):
             raise RuntimeError("Updated application failed its startup check")
     except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
         recover()

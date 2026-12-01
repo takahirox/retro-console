@@ -115,7 +115,7 @@ scripts/qmp attach-update .dev/update.img
 scripts/qmp detach-update
 ```
 
-For USB, copy the signed directory contents to the root of a FAT volume named `RETROUPDATE`. The console mounts it read-only. After complete verification and file synchronization, the updater journals the previous release, atomically switches the active symlink and starts the service. A failed startup restores the previous release. The boot recovery service uses the same journal after interrupted activation. Removing the medium before the data is verified prevents activation. Successful updates leave game data in place. The mechanism updates the application and web/device logic contained in the application release. Kernel, bootloader, Python runtime, low-level helper and systemd unit changes require separate deployment.
+For USB, copy the signed directory contents to the root of a FAT volume named `RETROUPDATE`. The console mounts it read-only. After complete verification and file synchronization, the updater journals the previous release, atomically switches the active symlink and starts the service. The updater commits the release after the same systemd invocation answers a loopback HTTP health check with the expected release identity. If startup or the health check fails, the updater restores the previous release. The boot recovery service uses the same journal after interrupted activation. Removing the medium before the data is verified prevents activation. Successful updates leave game data in place. The mechanism updates the application and web/device logic contained in the application release. Kernel, bootloader, Python runtime, low-level helper and systemd unit changes require separate deployment.
 
 ## Raspberry Pi Zero 2 W/WH SD image
 
