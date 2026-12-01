@@ -1,0 +1,14 @@
+[Unit]
+Description=Retro Console QEMU test peripherals
+Before=retro-console.service
+
+[Service]
+RuntimeDirectory=retro-virtual
+RuntimeDirectoryMode=0755
+ExecStartPre=/sbin/modprobe uinput
+ExecStart=/usr/bin/python3 /usr/lib/retro-console/virtual.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

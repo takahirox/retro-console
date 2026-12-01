@@ -10,6 +10,7 @@ pub enum System {
     Snes,
 }
 
+#[derive(Clone)]
 pub struct RomImage {
     pub system: System,
     pub bytes: Vec<u8>,
@@ -39,6 +40,7 @@ pub trait RomProvider {
     }
 }
 
+#[derive(Default)]
 pub struct FileRoms {
     files: Vec<PathBuf>,
 }

@@ -3,151 +3,77 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Retro Console · Developer Dashboard</title>
-  <link rel="stylesheet" href="/style.css">
-  <script type="module" src="/dashboard.js"></script>
+  <title>Retro Console · Development dashboard</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="dashboard.js"></script>
 </head>
-<body class="dashboard">
+<body>
   <header class="toolbar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">✚</span><div><strong>Retro Console</strong><small>Developer dashboard</small></div></div>
-    <div class="tool-group" aria-label="Virtual machine">
-      <button data-action="boot" class="primary">Boot VM</button>
-      <button data-action="shutdown">Shut down</button>
-      <button data-action="restart">Restart VM</button>
-    </div>
-    <div class="tool-group" aria-label="Game session">
-      <button data-action="stop">Stop game</button>
-      <button data-action="reset">Reset game</button>
-      <button data-panel="library">Load ROM</button>
-    </div>
-    <div class="tool-group" aria-label="Streaming">
-      <button id="stream-toggle" data-action="stream-start">Start stream</button>
-    </div>
-    <span id="vm-badge" class="badge">Off</span>
+    <div class="brand"><div><strong>Retro Console</strong><small>Development dashboard</small></div></div>
+    <span class="badge" id="vm">Checking QEMU</span>
+    <button id="boot" class="primary">Boot VM</button>
+    <button id="power">Power button</button>
+    <a id="console" class="button" target="_blank" rel="noopener">Open product UI</a>
+    <a id="viewer" class="button" target="_blank" rel="noopener">Open phone viewer</a>
   </header>
-  <div class="workspace">
-    <nav aria-label="Dashboard">
-      <button data-panel="library">Game library</button>
-      <button data-panel="cartridge">Virtual cartridge</button>
-      <button data-panel="input">Input</button>
-      <button data-panel="video">Video</button>
-      <button data-panel="audio">Audio</button>
-      <button data-panel="streaming">Streaming</button>
-      <button data-panel="logs">Logs</button>
-      <button data-panel="settings">Settings</button>
-      <small>QEMU · ARM64</small>
-    </nav>
-    <main>
-      <section class="card viewport" aria-labelledby="viewport-title">
-        <div class="card-head"><h1 id="viewport-title">Live game</h1><span id="game-source" class="badge">Idle</span></div>
-        <div id="stage" class="stage" tabindex="0" aria-label="Live game viewport and keyboard input">
-          <canvas id="game-screen" hidden aria-label="Live emulator output"></canvas>
-          <div id="game-placeholder" class="placeholder"><span aria-hidden="true">▣</span><p>Waiting for a game</p><small>Boot the VM, then launch a cartridge or library ROM.</small></div>
-        </div>
-        <div class="card-foot"><strong id="game-name">No game running</strong><span id="game-frame">Frame size unavailable</span><button id="fullscreen">Fullscreen</button></div>
-      </section>
-      <section class="card controls" aria-labelledby="controls-title">
-        <div class="card-head"><h2 id="controls-title">Console controls</h2><span id="operation" role="status">Idle</span></div>
-        <p id="error" role="alert" hidden></p>
-        <section id="panel-library" class="control-panel">
-          <div class="form-row">
-            <label class="grow">Digital ROM<select id="rom-list"></select></label>
-            <button id="play-library" data-action="play-library" class="primary">Launch</button>
-            <label class="button upload">Import ROM<input id="library-file" type="file" accept=".nes,.sfc"></label>
-          </div>
-          <div class="device-row"><span>Virtual slot <strong class="cartridge-name">Empty</strong></span><button data-panel="cartridge">Manage cartridge</button></div>
-        </section>
-        <section id="panel-cartridge" class="control-panel" hidden>
-          <div class="form-row">
-            <span class="grow field">Virtual slot <strong class="cartridge-name">Empty</strong></span>
-            <label class="button upload">Insert file<input id="cartridge-file" type="file" accept=".nes,.sfc"></label>
-            <button data-action="play-cartridge" class="primary">Launch</button>
-            <button data-action="eject">Eject</button>
-          </div>
-          <small>Eject stops a running cartridge game. Reset starts the current ROM from its boot state.</small>
-        </section>
-        <section id="panel-input" class="control-panel" hidden>
-          <div class="form-row">
-            <label>Gamepad mapping<select id="mapping"><option value="standard">Browser standard</option><option value="sdl">SDL GameController mapping</option></select></label>
-            <label class="grow" id="sdl-mapping" hidden>SDL mapping line<input id="sdl-line" placeholder="GUID,name,a:b1,b:b2,…"></label>
-          </div>
-          <small>Arrows, Z/X/A/S, Q/W, Right Shift and Enter. Grab focus in the viewport before playing.</small>
-          <p id="mapping-status" role="status"></p>
-        </section>
-        <section id="panel-video" class="control-panel" hidden>
-          <div class="form-row">
-            <label>Video scale<select id="scale"><option value="fit">Fit viewport</option><option value="integer">Integer pixels</option><option value="native">Native pixels</option></select></label>
-            <button id="video-fullscreen">Fullscreen</button>
-          </div>
-        </section>
-        <section id="panel-audio" class="control-panel" hidden>
-          <div class="form-row">
-            <label>Volume<input id="volume" type="range" min="0" max="100" value="70"></label>
-            <button id="mute">Enable audio</button>
-            <span id="audio-output">Audio output disabled</span>
-          </div>
-        </section>
-        <section id="panel-streaming" class="control-panel" hidden>
-          <div class="form-row">
-            <label class="grow">Viewer URL<input id="viewer-url" readonly placeholder="Start streaming to generate a link"></label>
-            <a id="open-viewer" class="button" target="_blank" rel="noopener noreferrer" hidden>Open receiver</a>
-          </div>
-          <div class="form-row">
-            <label class="grow">Host LAN IPv4<input id="lan-address" placeholder="192.168.x.x"></label>
-            <label>LAN port<input id="lan-port" type="number" min="1024" max="65535" value="8766"></label>
-            <button id="lan-toggle" data-action="lan-on">Enable LAN</button>
-          </div>
-          <small>Enable LAN on a trusted network. Anyone with the viewing URL can receive audio and video.</small>
-        </section>
-        <section id="panel-logs" class="control-panel" hidden>
-          <button data-action="clear-log">Clear event log</button>
-        </section>
-        <section id="panel-settings" class="control-panel" hidden>
-          <div class="form-row">
-            <button data-panel="video">Video scale</button><button data-panel="audio">Volume and mute</button>
-            <button data-panel="input">Gamepad mapping</button><button data-panel="streaming">LAN access</button>
-          </div>
-          <small>VM disk and diagnostics are under .dev. This dashboard powers off its guest when it exits.</small>
-        </section>
-      </section>
-      <section class="card journal" aria-labelledby="log-title">
-        <div class="card-head"><h2 id="log-title">Event log</h2><button data-action="clear-log">Clear</button></div>
-        <ol id="events" tabindex="0" aria-label="Recent events"></ol>
-      </section>
-    </main>
-    <aside class="side" aria-label="Runtime and peripherals">
-      <section class="card">
-        <div class="card-head"><h2>Runtime monitor</h2><span id="architecture" class="badge">Unavailable</span></div>
+  <main class="developer">
+    <section class="card">
+      <header class="card-head"><h1>Guest console</h1><span id="version"></span></header>
+      <div class="control-panel">
+        <form id="observe" class="form-row">
+          <label class="grow">Product management token <input id="token" type="password" autocomplete="off" required></label>
+          <button>Observe</button>
+        </form>
         <dl class="metrics">
-          <dt>Core</dt><dd id="core">Unavailable</dd>
-          <dt>Guest CPU</dt><dd id="cpu">Unavailable</dd>
-          <dt>Guest RAM</dt><dd id="memory">Unavailable</dd>
-          <dt>Guest frames</dt><dd id="fps">Unavailable</dd>
-          <dt>Guest audio</dt><dd id="peak">Unavailable</dd>
-          <dt>Cartridge</dt><dd class="cartridge-name">Empty</dd>
-          <dt>Sharing</dt><dd id="stream-status">Off</dd>
+          <dt>Session</dt><dd id="game">Waiting for guest state</dd>
+          <dt>Guest CPU</dt><dd id="cpu">—</dd>
+          <dt>Guest memory</dt><dd id="ram">—</dd>
+          <dt>NetworkManager AP</dt><dd id="network">—</dd>
+          <dt>Guest Linux input</dt><dd id="controllers">—</dd>
+          <dt>Cartridge protocol</dt><dd id="reader">—</dd>
         </dl>
-      </section>
-      <section class="card">
-        <div class="card-head"><h2>Controller</h2><span id="controller-badge" class="badge">Disconnected</span></div>
-        <div id="virtual-pad" class="pad" aria-label="Virtual controller">
-          <button class="up" data-pad="8" aria-label="Up">↑</button><button class="down" data-pad="9" aria-label="Down">↓</button>
-          <button class="left" data-pad="10" aria-label="Left">←</button><button class="right" data-pad="11" aria-label="Right">→</button>
-          <button class="north" data-pad="3" aria-label="North">N</button><button class="south" data-pad="0" aria-label="South">S</button>
-          <button class="west" data-pad="2" aria-label="West">W</button><button class="east" data-pad="1" aria-label="East">E</button>
+        <small>The local display opens in QEMU. The product UI and phone viewer connect directly to the guest.</small>
+        <div><button id="service-restart">Restart guest service</button></div>
+      </div>
+    </section>
+    <section class="card">
+      <header class="card-head"><h2>Virtual controller</h2><span>BlueZ D-Bus double + Linux uinput</span></header>
+      <div class="control-panel">
+        <div class="form-row">
+          <button id="attach">Attach</button><button id="remove">Remove</button>
+          <button id="drop">Drop link</button><button id="pair-failure" aria-pressed="false">Reject pairing</button>
+        </div>
+        <div class="pad keyboard" id="input" tabindex="0" aria-label="Virtual gamepad keyboard input">
           <button class="l" data-pad="4">L</button><button class="r" data-pad="5">R</button>
+          <button class="up" data-pad="8">Up</button><button class="left" data-pad="10">Left</button>
+          <button class="down" data-pad="9">Down</button><button class="right" data-pad="11">Right</button>
+          <button class="north" data-pad="3">North</button><button class="west" data-pad="2">West</button>
+          <button class="east" data-pad="1">East</button><button class="south" data-pad="0">South</button>
           <button class="select" data-pad="6">Select</button><button class="start" data-pad="7">Start</button>
         </div>
-        <div id="devices" class="card-foot">Focus the viewport to use the keyboard.</div>
-      </section>
-      <section class="card phone-card">
-        <div class="card-head"><h2>Phone preview</h2><button id="preview-toggle" disabled>Connect</button></div>
-        <div class="phone">
-          <div id="phone-idle" class="placeholder"><small>Stream off</small></div>
-          <iframe id="phone" title="Phone stream receiver" allow="autoplay" hidden></iframe>
-        </div>
-      </section>
-    </aside>
-  </div>
+        <small>Discover and pair in product settings. Then use this pad, Z/X and arrow keys, or a browser gamepad.</small>
+      </div>
+    </section>
+    <section class="card">
+      <header class="card-head"><h2>Virtual cartridge reader</h2><span>Simulated MCU</span></header>
+      <div class="control-panel">
+        <form class="form-row" id="insert">
+          <label>Fixture <input type="file" id="rom" accept=".nes,.sfc" required></label><button>Insert</button>
+          <button id="eject" type="button">Eject</button>
+        </form>
+        <label>Reader fault
+          <select id="fault"><option value="">None</option><option value="corrupt">Corrupt reply</option>
+            <option value="image-crc">Corrupt image checksum</option><option value="timeout">Timeout</option>
+            <option value="remove-during-read">Remove during read</option></select>
+        </label>
+        <small>Read and play the inserted cartridge from the product UI.</small>
+      </div>
+    </section>
+    <section class="card">
+      <header class="card-head"><h2>Guest journal</h2><button id="logs">Refresh</button></header>
+      <pre id="journal" class="control-panel">No journal entries loaded</pre>
+    </section>
+    <p id="message" class="developer-status" role="status"></p>
+  </main>
 </body>
 </html>

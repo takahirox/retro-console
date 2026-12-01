@@ -23,6 +23,10 @@ pub enum Button {
 pub struct Controller(u16);
 
 impl Controller {
+    pub fn merged(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
     pub fn set(&mut self, button: Button, pressed: bool) {
         if pressed {
             self.0 |= button as u16;
@@ -89,6 +93,26 @@ impl Game {
             core,
             snes_audio: Vec::new(),
         })
+    }
+
+    pub fn battery_save(&self) -> Option<&[u8]> {
+        match &self.core {
+            Core::Nes(nes) => nes.save_bytes(),
+            Core::Snes(_) => None,
+        }
+    }
+
+    pub fn restore_battery_save(&mut self, bytes: &[u8]) -> Result<(), String> {
+        match &mut self.core {
+            Core::Nes(nes) if nes.save_bytes().is_some() => {
+                if nes.restore_battery_ram(bytes) {
+                    Ok(())
+                } else {
+                    Err("Save size does not match FC cartridge RAM".into())
+                }
+            }
+            _ => Err("Cartridge battery save is unsupported".into()),
+        }
     }
 
     pub fn audio_format(&self) -> AudioFormat {
