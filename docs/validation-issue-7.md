@@ -30,7 +30,7 @@ cat .dev/check/admin |
   scripts/vm ssh 'cd retro-console && umask 077 && cat > .dev/admin'
 ```
 
-Leave the dashboard closed for the first command. It drives the local keyboard over QMP and uses short-lived SSH calls for virtual devices. The guest AP check joins over virtual wireless with `wpa_supplicant` and `udhcpc`. It starts its own Chromium in the station namespace and checks access, upload, Canvas frames and Web Audio there. The host browser check uses a separate Chrome profile running with `--headless --remote-debugging-port=29223 --user-data-dir=<isolated-directory>`. The check stages fresh FC and SFC filenames and requires each browser upload to succeed before launch.
+Leave the dashboard closed for the first command. It drives the local keyboard over QMP and uses short-lived SSH calls for virtual devices. The guest AP check joins over virtual wireless with `wpa_supplicant` and `udhcpc`. It starts its own Chromium in the station namespace and checks access, upload, Canvas frames and Web Audio there. It also submits a new SSID and passphrase from the management form over the original AP, cycles the AP with F6 in the local launcher, and joins again to verify the existing game still responds to local input. The host browser check uses a separate Chrome profile running with `--headless --remote-debugging-port=29223 --user-data-dir=<isolated-directory>`. The check stages fresh FC and SFC filenames and requires each browser upload to succeed before launch.
 
 ```sh
 python3 tests/product_check.py http://127.0.0.1:28080 .dev/check/admin .dev/check/fixtures

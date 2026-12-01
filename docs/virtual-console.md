@@ -27,7 +27,7 @@ On AArch64 Linux, the same scripts need QEMU, `genisoimage` or a compatible `mki
 
 - In the local launcher use Up/Down and Enter to pick a game. Z/X are the primary buttons and Q/W, A/S, Right Shift, Enter and arrows cover the rest. An SDL game controller can navigate the picker and play. F5 resets a running game and Esc stops it.
 - F1 opens settings. F2 discovers Bluetooth HID devices. F3 pairs the next discovered unpaired controller, F4 disconnects and F5 reconnects. The management page can select a specific device. It shows BlueZ connection state and the native SDL device separately.
-- F6 starts or stops the provisioned Wi-Fi AP. On first use, it generates a per-console WPA2 passphrase and displays it locally when the network is active. After joining, browse to `http://192.168.77.1:8080`. To change the SSID or WPA2 passphrase, use the management page while connected through another interface, then start the AP again. NetworkManager assigns addresses using its shared IPv4 mode. The offline test station uses no default route. A configured upstream network can be shared by NetworkManager.
+- F6 starts or stops the Wi-Fi AP. On first use, it generates a per-console WPA2 passphrase and displays it in local Settings when the network is active. Join the AP, browse to `http://192.168.77.1:8080` and save the new network name and passphrase in the management page. The page confirms the save while the current connection stays up. In local Settings, press F6 to stop the AP, then F6 to start it with the saved credentials. Rejoin using the new name and passphrase shown locally. NetworkManager assigns addresses using its shared IPv4 mode. The offline test station uses no default route. A configured upstream network can be shared by NetworkManager.
 - Use the management token shown in local settings to import and select `.nes` or `.sfc` files, stop or reset games, manage controllers and configure sharing. Uploads carry a single plain filename, are limited to 4 MiB + 512 bytes, are parsed by the appropriate core and are atomically added to the guest library. Duplicate names are rejected. F7 reads the reader slot through the cartridge protocol and launches the result.
 - Sharing starts off. Enable it with F9 or the management page. Open the viewing link or enter the viewing token at `/watch`. The viewing token authorizes only media. Disable sharing to close streams and rotate the viewing token. Product tokens use HTTP on an operator-controlled local network. A token is visible to parties who can inspect traffic on that network. Use the console AP with a private WPA2 passphrase or the loopback QEMU forward. Avoid exposing the service on public networks.
 - F8 checks the attached update volume. Press F10 twice in settings to reboot or F12 twice to shut down. Both operations use systemd and flush game saves before exit.
@@ -119,10 +119,14 @@ For USB, copy the signed directory contents to the root of a FAT volume named `R
 
 ## Raspberry Pi Zero 2 W/WH SD image
 
-Build on AArch64 Linux with root access for loop devices, filesystem mounts and a chroot. A disposable QEMU ARM64 Linux build guest can run these commands, with sufficient disk space. The script pins the official Raspberry Pi OS Lite 64-bit Trixie image from 1 December 2026 and verifies its SHA-256. It adds dependencies from the base image's signed repositories and records the resolved package versions, the base image digest and the engine digest. [Official images and Zero 2 W support](https://www.raspberrypi.com/software/operating-systems/)
+Start from a fresh AArch64 Debian Linux builder, such as the Debian 12 QEMU guest from `scripts/vm setup` and `scripts/vm boot`. Allow at least 8 GiB of free disk space before building and use an account with sudo access for package installation, loop devices, filesystem mounts and a native chroot. Copy or clone the repository and run the commands below from its root. Internet access is required for the Rust toolchain, Cargo dependencies, the pinned image and the signed OS package repositories. The script verifies the official Raspberry Pi OS Lite 64-bit Trixie image from 1 December 2026 and records the base image digest, engine digest and resolved package versions. Pass the same built executable to `scripts/install-product qemu` when installing the QEMU profile. [Official images and Zero 2 W support](https://www.raspberrypi.com/software/operating-systems/)
 
 ```sh
-sudo apt-get install binutils curl dosfstools e2fsprogs parted xz-utils
+sudo apt-get update
+sudo apt-get install --no-install-recommends \
+  build-essential pkg-config libsdl2-dev file ca-certificates curl git \
+  binutils dosfstools e2fsprogs mount parted systemd udev util-linux xz-utils
+export PATH="$HOME/.cargo/bin:$PATH"
 scripts/guest toolchain
 scripts/guest build
 scripts/pi-image fetch

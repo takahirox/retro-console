@@ -11,6 +11,8 @@ fixture="$(realpath "$fixture")"
 netns=retro-ap-client
 profile=Retro-Test
 psk=QemuLab2026-p
+new_profile=Retro-Test-Renamed
+new_psk=QemuLab2026-new
 modprobe mac80211_hwsim
 station="$(readlink -e /sys/class/net/wlan1/phy80211)"
 station="${station##*/}"
@@ -66,19 +68,6 @@ ip netns add "$netns"
 iw phy "$station" set netns name "$netns"
 ip -n "$netns" link set lo up
 ip -n "$netns" link set wlan1 up
-{
-    printf 'ctrl_interface=%s\n' "$scratch"
-    wpa_passphrase "$profile" "$psk" | sed '/#psk=/d'
-} > "$scratch/wpa.conf"
-ip netns exec "$netns" wpa_supplicant -B -P "$scratch/wpa.pid" -i wlan1 -c "$scratch/wpa.conf"
-for _ in $(seq 1 40); do
-    if ip netns exec "$netns" wpa_cli -p "$scratch" -i wlan1 status | grep -qx 'wpa_state=COMPLETED'; then
-        break
-    fi
-    sleep 0.2
-done
-ip netns exec "$netns" iw dev wlan1 link | awk '/Connected to|SSID:|freq:/ {print}'
-ip netns exec "$netns" wpa_cli -p "$scratch" -i wlan1 status | grep -x 'wpa_state=COMPLETED'
 # Apply just the assigned address. The test station has no default route or DNS relay.
 cat > "$scratch/dhcp" <<'CLIENT'
 #!/bin/sh
@@ -87,12 +76,34 @@ case "$1" in
 esac
 CLIENT
 chmod +x "$scratch/dhcp"
-timeout 20 ip netns exec "$netns" udhcpc -n -q -i wlan1 -s "$scratch/dhcp"
-ip -n "$netns" -4 -brief addr show wlan1 | grep -E "192\.168\.77\.[0-9]+/24"
-test -z "$(ip -n "$netns" -4 route show default)"
-test -z "$(ip -n "$netns" -6 route show default)"
-ip -n "$netns" route get 192.168.77.1 | grep -w 'dev wlan1'
-iw dev wlan0 station dump | awk '/Station|authorized/ {print}'
+
+wpa() { ip netns exec "$netns" wpa_cli -p "$scratch" -i wlan1 "$@"; }
+station_profile() {
+    printf 'ctrl_interface=%s\n' "$scratch"
+    wpa_passphrase "$1" "$2" | sed '/#psk=/d'
+}
+join() {
+    local status
+    for _ in $(seq 1 40); do
+        status="$(wpa status)"
+        if grep -Fxq "ssid=$1" <<< "$status" && grep -qx 'wpa_state=COMPLETED' <<< "$status"; then
+            break
+        fi
+        sleep 0.2
+    done
+    grep -Fx "ssid=$1" <<< "$status"
+    grep -x 'wpa_state=COMPLETED' <<< "$status"
+    ip netns exec "$netns" iw dev wlan1 link | awk '/Connected to|SSID:|freq:/ {print}'
+    timeout 20 ip netns exec "$netns" udhcpc -n -q -i wlan1 -s "$scratch/dhcp"
+    ip -n "$netns" -4 -brief addr show wlan1 | grep -E "192\.168\.77\.[0-9]+/24"
+    test -z "$(ip -n "$netns" -4 route show default)"
+    test -z "$(ip -n "$netns" -6 route show default)"
+    ip -n "$netns" route get 192.168.77.1 | grep -w 'dev wlan1'
+    iw dev wlan0 station dump | awk '/Station|authorized/ {print}'
+}
+station_profile "$profile" "$psk" > "$scratch/wpa.conf"
+ip netns exec "$netns" wpa_supplicant -B -P "$scratch/wpa.pid" -i wlan1 -c "$scratch/wpa.conf"
+join "$profile"
 
 browser_dir="$(mktemp -d)"
 chown console "$browser_dir"
@@ -115,7 +126,34 @@ if ! read -r debug_port < "$browser_dir/profile/DevToolsActivePort"; then
 fi
 DISPLAY=:0 XAUTHORITY=/run/retro-display/Xauthority \
     ip netns exec "$netns" timeout 120 node dashboard/check.mjs --ap "http://127.0.0.1:$debug_port" \
+        http://192.168.77.1:8080 "$token_file" "$browser_dir/$rom" "$new_profile" "$new_psk"
+
+wait_network() {
+    local state
+    for _ in $(seq 1 60); do
+        state="$(action state)"
+        if grep -Fq "$1" <<< "$state"; then
+            return
+        fi
+        sleep 0.5
+    done
+    echo "Timed out waiting for $1 in $state" >&2
+    return 1
+}
+local_key() { DISPLAY=:0 XAUTHORITY=/run/retro-display/Xauthority xdotool key --delay 150 "$@"; }
+local_key F1 F6
+wait_network '"active": false'
+ip -n "$netns" -4 addr flush dev wlan1
+station_profile "$new_profile" "$new_psk" > "$scratch/wpa.conf"
+wpa reconfigure | grep -x OK
+local_key F6
+wait_network '"pending": false'
+local_key Escape
+join "$new_profile"
+DISPLAY=:0 XAUTHORITY=/run/retro-display/Xauthority \
+    ip netns exec "$netns" timeout 120 node dashboard/check.mjs --ap-rejoin "http://127.0.0.1:$debug_port" \
         http://192.168.77.1:8080 "$token_file" "$browser_dir/$rom"
+echo 'Rejoined the restarted AP with the new SSID and passphrase and verified the ongoing game'
 
 action sharing 200 '{"enabled":false}'
 action ap-stop 200
