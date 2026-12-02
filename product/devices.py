@@ -189,6 +189,7 @@ class Devices:
         self.activities = threading.Lock()
         self.bt = {"available": False, "discovering": False, "devices": []}
         self.ap = {}
+        self.ap_activation = None
         self.ap_password = None
         self.reader = {"state": "idle"}
         self.message = None
@@ -217,9 +218,14 @@ class Devices:
                 if self.config.get("ap") and time.monotonic() >= self.ap_at:
                     self.ap_at = time.monotonic() + 3
                     try:
-                        self.ap = self.platform("ap-status")
+                        state = self.platform("ap-status")
+                        # Read the key once per NetworkManager activation.
+                        if state["active"] and (self.ap_password is None
+                                                or state["activation"] != self.ap_activation):
+                            state = self.platform("ap-local-status")
+                        self.set_ap_state(state)
                     except ValueError as error:
-                        self.ap = {"active": False, "error": str(error)}
+                        self.set_ap_state({"active": False, "error": str(error)})
             finally:
                 self.activities.release()
         bt = "Bluetooth " + ("discovering" if self.bt["discovering"] else
@@ -231,12 +237,21 @@ class Devices:
         if item["state"] == "reading":
             reader += f" {item['read']} / {item.get('total', '?')} bytes"
         update = self.update_status()
-        password = [f"WPA2 passphrase {self.ap_password}"] if self.ap.get("active") and self.ap_password else []
+        # Leave 63 columns for the key in the local settings line.
+        password = [f"WPA2 key {self.ap_password}"] if self.ap.get("active") and self.ap_password else []
         pending = ["Saved Wi-Fi settings apply on the next AP start"] if self.ap.get("pending") else []
         return [bt, ap, *password, *pending, reader, *([update] if update else [])] + [
             f"{'Connected' if item['connected'] else 'Paired' if item['paired'] else 'Found'}: {item['name']}"
             for item in self.bt["devices"][:3]
         ] + ([self.message[:140]] if self.message else [])
+
+    def set_ap_state(self, state):
+        activation = state.pop("activation", None)
+        password = state.pop("password", None)
+        if password is not None or not state["active"] or activation != self.ap_activation:
+            self.ap_password = password
+        self.ap_activation = activation
+        self.ap = state
 
     def platform(self, command, payload=None):
         program = ["/usr/lib/retro-console/platform_control.py", command]
@@ -276,10 +291,8 @@ class Devices:
                     raise ValueError("Use the local launcher to toggle the access point")
                 action = "ap-local"
             state = self.platform(action, payload if action == "ap-configure" else None)
-            password = state.pop("password", None)
-            if password is not None or not state["active"]:
-                self.ap_password = password
-            self.ap = state
+            self.ap_at = 0
+            self.set_ap_state(state)
             self.report(f"Access point {'active' if self.ap['active'] else 'stopped'}")
         elif action == "cartridge":
             self.read_cartridge()

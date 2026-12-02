@@ -79,6 +79,7 @@ if [ "$mode" = build ]; then
     mv -T "$temporary" "$image"
     temporary=
     (cd "$(dirname "$image")" && sha256sum "$(basename "$image")") > "$image.sha256"
+    chown -- "${SUDO_UID:-0}:${SUDO_GID:-0}" "$image" "$image.sha256"
     cat "$image.sha256"
 else
     image=${2:?Specify the built image}

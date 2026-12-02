@@ -80,7 +80,7 @@ async function newPage(phone = false) {
   const {targetId} = await browser.call("Target.createTarget", {url: "about:blank", browserContextId});
   const host = new URL(debugURL).host;
   const page = await CDP.open("ws://" + host + "/devtools/page/" + targetId);
-  pages.push({page, targetId});
+  pages.push({page, targetId, browserContextId});
   await page.call("Page.enable");
   await page.call("Emulation.setDeviceMetricsOverride", {
     width: phone ? 390 : 1440, height: phone ? 720 : 900, deviceScaleFactor: 1, mobile: false
@@ -142,6 +142,37 @@ const navigate = async (page, url, selector) => {
   await until(() => page.evaluate(`!!document.querySelector(${JSON.stringify(selector)})
      && document.readyState === "complete"`), url.split("#")[0]);
 };
+
+async function checkDashboardLinks(dashboard) {
+  assert.notEqual(new URL(dashboardURL).origin, new URL(productURL).origin);
+  const {browserContextId} = pages.find(({page}) => page === dashboard);
+  for (const [id, path, selector] of [["console", "/", "#access"], ["viewer", "/watch", "#speaker"]]) {
+    const url = productURL + path;
+    assert.equal(await dashboard.evaluate(`document.getElementById("${id}").href`), url);
+    await dashboard.call("Runtime.evaluate", {
+      expression: `document.getElementById("${id}").click()`, userGesture: true
+    });
+    const {targetId} = await until(async () => {
+      const {targetInfos} = await browser.call("Target.getTargets");
+      return targetInfos.find(target => target.browserContextId === browserContextId && target.url === url);
+    }, "tab opened by the " + id + " link");
+    const page = await CDP.open("ws://" + new URL(debugURL).host + "/devtools/page/" + targetId);
+    pages.push({page, targetId, browserContextId});
+    await until(() => page.evaluate('document.readyState === "complete"'), url);
+    assert.equal(await page.evaluate('performance.getEntriesByType("navigation")[0].responseStatus'), 200);
+    assert(await page.evaluate(`!!document.querySelector("${selector}")`));
+    const statuses = await page.evaluate(`Promise.all([
+      fetch("/api/state"), fetch("/api/feed"),
+      fetch("/api/action", {method: "POST", body: "{}"})
+    ]).then(responses => responses.map(response => response.status))`);
+    assert.deepEqual(statuses, [403, 403, 403]);
+  }
+  const crossOrigin = await connect(productURL + "/api/state", {
+    headers: {...productHeaders, "Sec-Fetch-Site": "same-site"}
+  });
+  assert.equal(crossOrigin.status, 403);
+  console.log("Both dashboard links opened guest pages and API access restrictions held");
+}
 
 async function openManagement() {
   const product = await newPage();
@@ -293,7 +324,7 @@ async function checkDashboard(product, names, fcFixture) {
   await form(dashboard, "observe", "token", token);
   await until(async () => (await text(dashboard, "game")).includes(names[0])
     && (await text(dashboard, "cpu")).includes("%"), "actual game and CPU reading");
-  assert.strictEqual(await dashboard.evaluate('document.querySelector("#console").href'), productURL + "/");
+  await checkDashboardLinks(dashboard);
   const session = await (await fetch(dashboardURL + "/api/session")).json();
   const dashboardHeaders = {Authorization: "Bearer " + session.token};
   const dev = async (action, extra = {}) => {
