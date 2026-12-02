@@ -1,0 +1,17 @@
+alsa-utils
+bluez
+dbus
+dnsmasq-base
+iw
+libsdl2-2.0-0
+network-manager
+openssl
+python3
+python3-dbus
+python3-gi
+sudo
+wpasupplicant
+x11-utils
+xauth
+xserver-xorg-core
+xserver-xorg-input-libinput

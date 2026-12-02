@@ -1,0 +1,6 @@
+{
+  "profile": "qemu",
+  "bluez_bus": "unix:path=/run/retro-virtual/bus",
+  "ap": "wlan0",
+  "reader": {"backend": "virtual", "path": "/run/retro-virtual/devices"}
+}

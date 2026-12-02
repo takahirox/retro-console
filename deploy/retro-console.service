@@ -1,0 +1,26 @@
+[Unit]
+Description=Retro Console launcher and offline sharing
+Wants=retro-display.service NetworkManager.service bluetooth.service
+Requires=retro-recover.service
+After=retro-display.service retro-recover.service NetworkManager.service bluetooth.service
+
+[Service]
+Type=notify
+User=retro-console
+Group=retro-console
+Environment=DISPLAY=:0 XAUTHORITY=/run/retro-display/Xauthority SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=alsa PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-/etc/retro-console/service.env
+WorkingDirectory=/opt/retro-console/current
+StateDirectory=retro-console
+StateDirectoryMode=0700
+UMask=0077
+ExecStartPre=/usr/bin/timeout 15 /bin/sh -c 'until /usr/bin/xdpyinfo >/dev/null 2>&1; do sleep 0.2; done'
+ExecStart=/usr/bin/python3 /opt/retro-console/current/console.py
+KillMode=mixed
+TimeoutStartSec=35
+TimeoutStopSec=16
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

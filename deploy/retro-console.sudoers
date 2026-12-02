@@ -1,0 +1,2 @@
+Cmnd_Alias RETRO_CONSOLE = /usr/lib/retro-console/platform_control.py ap-start, /usr/lib/retro-console/platform_control.py ap-stop, /usr/lib/retro-console/platform_control.py ap-configure, /usr/lib/retro-console/platform_control.py ap-local, /usr/lib/retro-console/platform_control.py ap-local-status, /usr/lib/retro-console/platform_control.py shutdown, /usr/lib/retro-console/platform_control.py reboot, /usr/lib/retro-console/platform_control.py update
+retro-console ALL=(root) NOPASSWD: RETRO_CONSOLE

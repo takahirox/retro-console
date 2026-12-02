@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+name=2026-12-01-raspios-trixie-arm64-lite.img.xz
+sha=5823c1617a3a7e352574ff671e3da521156014f044269fb08bd2d0cc4d4b64d5
+url="https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-12-01/$name"
+mode=${1:-}
+case "$mode" in
+    fetch)
+        directory=${2:-.dev/pi}
+        mkdir -p "$directory"
+        if [ ! -f "$directory/$name" ]; then
+            curl -fLS --retry 3 -o "$directory/$name.part" "$url"
+            mv "$directory/$name.part" "$directory/$name"
+        fi
+        printf '%s  %s\n' "$sha" "$directory/$name" | sha256sum -c -
+        exit
+        ;;
+    build|verify) ;;
+    *) echo 'Usage: scripts/pi-image {fetch [cache]|build INPUT_XZ OUTPUT_IMG [ENGINE]|verify IMAGE}' >&2; exit 2 ;;
+esac
+test "$(id -u)" = 0
+test "$(uname -sm)" = "Linux aarch64"
+scratch="$(mktemp -d)"
+root="$scratch/root"
+boot="$scratch/boot"
+mkdir "$root" "$boot"
+loop=
+temporary=
+cleanup() {
+    for mount in "$root/proc" "$root/dev" "$boot" "$root"; do
+        if mountpoint -q "$mount"; then umount "$mount"; fi
+    done
+    if [ -n "$loop" ]; then losetup -d "$loop"; fi
+    if [ -n "$temporary" ]; then rm -f "$temporary"; fi
+    rmdir "$root" "$boot" "$scratch"
+}
+trap cleanup EXIT
+if [ "$mode" = build ]; then
+    input=${2:?Specify the pinned Raspberry Pi OS image}
+    image=${3:?Specify the output image}
+    bin=${4:-target/release/retro-console}
+    test ! -e "$image"
+    test ! -e "$image.sha256"
+    printf '%s  %s\n' "$sha" "$input" | sha256sum -c -
+    temporary="$(mktemp "${image}.partial.XXXXXX")"
+    xz -dc "$input" > "$temporary"
+    truncate -s +2G "$temporary"
+    parted -s "$temporary" resizepart 2 100%
+    loop="$(losetup --find --show --partscan "$temporary")"
+    udevadm settle
+    e2fsck -pf "${loop}p2" || test "$?" = 1
+    resize2fs "${loop}p2"
+    mount "${loop}p2" "$root"
+    mount "${loop}p1" "$boot"
+    mount --bind /dev "$root/dev"
+    mount -t proc proc "$root/proc"
+    # Prevent service startup in the builder and use its resolver only while apt runs.
+    test ! -e "$root/usr/sbin/policy-rc.d"
+    printf '#!/bin/sh\nexit 101\n' > "$root/usr/sbin/policy-rc.d"
+    chmod 755 "$root/usr/sbin/policy-rc.d"
+    mv "$root/etc/resolv.conf" "$root/etc/resolv.conf.retro"
+    cp -L /etc/resolv.conf "$root/etc/resolv.conf"
+    chroot "$root" /usr/bin/apt-get -q update
+    chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get -q -y \
+        --no-install-recommends install $(cat deploy/packages)
+    chroot "$root" /usr/bin/apt-get clean
+    rm -f "$root/usr/sbin/policy-rc.d" "$root/etc/resolv.conf"
+    mv "$root/etc/resolv.conf.retro" "$root/etc/resolv.conf"
+    scripts/install-product pi "$root" "$bin"
+    printf '\n[all]\n# Retro Console Zero 2 W/WH profile\narm_64bit=1\ndtparam=spi=on\ndtparam=audio=off\n' >> "$boot/config.txt"
+    chroot "$root" /usr/bin/dpkg-query -W -f='${Package} ${Version}\n' \
+        > "$root/etc/retro-console/image-packages.txt"
+    printf '%s  %s\n' "$sha" "$name" > "$root/etc/retro-console/base-image.sha256"
+    sha256sum "$bin" | cut -d' ' -f1 > "$root/etc/retro-console/engine.sha256"
+    umount "$root/proc" "$root/dev" "$boot" "$root"
+    losetup -d "$loop"
+    loop=
+    mv -T "$temporary" "$image"
+    temporary=
+    (cd "$(dirname "$image")" && sha256sum "$(basename "$image")") > "$image.sha256"
+    chown -- "${SUDO_UID:-0}:${SUDO_GID:-0}" "$image" "$image.sha256"
+    cat "$image.sha256"
+else
+    image=${2:?Specify the built image}
+    (cd "$(dirname "$image")" && sha256sum -c "$(basename "$image").sha256")
+    loop="$(losetup --read-only --find --show --partscan "$image")"
+    udevadm settle
+    lsblk -o NAME,SIZE,FSTYPE,PARTUUID "$loop"
+    test "$(blkid -s TYPE -o value "${loop}p1")" = vfat
+    test "$(blkid -s TYPE -o value "${loop}p2")" = ext4
+    mount -o ro "${loop}p1" "$boot"
+    mount -o ro,noload "${loop}p2" "$root"
+    for file in config.txt cmdline.txt kernel8.img bcm2710-rpi-zero-2-w.dtb start.elf fixup.dat; do
+        test -s "$boot/$file"
+        ls -l "$boot/$file"
+    done
+    root_part="$(lsblk -ndo PARTUUID "${loop}p2")"
+    grep -Fq "root=PARTUUID=$root_part" "$boot/cmdline.txt"
+    grep -Fx 'arm_64bit=1' "$boot/config.txt"
+    grep -Fx 'dtparam=spi=on' "$boot/config.txt"
+    grep -Fx 'dtoverlay=vc4-kms-v3d' "$boot/config.txt"
+    grep -Fx 'dtparam=audio=off' "$boot/config.txt"
+    test "$(readlink "$root/opt/retro-console/current")" = releases/r0
+    executable="$root/opt/retro-console/releases/r0/retro-console"
+    readelf -h "$executable" | grep 'Machine:.*AArch64'
+    chroot "$root" /usr/bin/ldd /opt/retro-console/releases/r0/retro-console |
+        awk '{ print } /not found/ { failure=1 } END { exit failure }'
+    test "$(sha256sum "$executable" | cut -d' ' -f1)" = "$(cat "$root/etc/retro-console/engine.sha256")"
+    for service in retro-console retro-display; do
+        systemctl --root="$root" is-enabled "$service.service"
+    done
+    test ! -e "$root/etc/systemd/system/retro-virtual.service"
+    cmp "$root/etc/retro-console/platform.json" deploy/pi.json
+    cmp "$root/etc/systemd/system/retro-console.service" deploy/retro-console.service
+    cmp "$root/etc/udev/rules.d/90-retro-spi.rules" deploy/90-retro-spi.rules
+    test -s "$root/etc/retro-console/image-packages.txt"
+    cat "$root/etc/retro-console/platform.json"
+fi
