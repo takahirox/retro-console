@@ -12,7 +12,8 @@ netns=retro-ap-client
 profile=Retro-Test
 psk=QemuLab2026-p
 new_profile=Retro-Test-Renamed
-new_psk=QemuLab2026-new
+new_psk=QemuLab2026-abcdefghijklmnopqrstuvwxyz-0123456789-:FinalChars!Z
+test "${#new_psk}" = 63
 modprobe mac80211_hwsim
 station="$(readlink -e /sys/class/net/wlan1/phy80211)"
 station="${station##*/}"
@@ -155,6 +156,19 @@ DISPLAY=:0 XAUTHORITY=/run/retro-display/Xauthority \
         http://192.168.77.1:8080 "$token_file" "$browser_dir/$rom"
 echo 'Rejoined the restarted AP with the new SSID and passphrase and verified the ongoing game'
 
+check_passphrase() {
+    action state | python3 -c '
+import json, sys
+state = sys.stdin.read()
+assert json.loads(state)["active"]
+assert "password" not in state and sys.argv[1] not in state
+' "$new_psk"
+    printf '{}\n' | runuser -u retro-console -- sudo -n \
+        /usr/lib/retro-console/platform_control.py ap-local-status |
+        python3 -c 'import json, sys; assert json.load(sys.stdin)["password"] == sys.argv[1]' "$new_psk"
+}
+check_passphrase
+action ap-local-status 400
 action sharing 200 '{"enabled":false}'
 action ap-stop 200
 action state | grep '"active": false'
@@ -169,3 +183,10 @@ assert status["game"] == sys.argv[1] and not status["sharing"]
 app.action("stop")
 print("Disabling sharing and stopping the AP preserved the local game session")
 PY
+
+local_key F1 F6
+wait_network '"active": true'
+systemctl restart retro-console.service
+wait_network '"active": true'
+check_passphrase
+echo 'The WPA2 passphrase remained available to local Settings and absent from HTTP state after service restart'

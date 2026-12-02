@@ -132,8 +132,9 @@ scripts/guest build
 scripts/pi-image fetch
 sudo scripts/pi-image build .dev/pi/2026-12-01-raspios-trixie-arm64-lite.img.xz .dev/pi/retro-console-zero-2.img
 sudo scripts/pi-image verify .dev/pi/retro-console-zero-2.img
+(cd .dev/pi && sha256sum -c retro-console-zero-2.img.sha256)
 ```
 
-Verify the generated checksum and use Raspberry Pi Imager's custom-image workflow to write the verified SD image. Set up a local administrator with the OS provisioning flow, keep SSH opt-in, set the WLAN regulatory country for the device's location and provision the update public key. The image starts the product services at boot and selects BlueZ, `wlan0`, VC4 KMS HDMI, ALSA and `/dev/spidev0.0`. The SD image contains no deployment Bluetooth pairing, local AP password or signing private key. On first use, press F1 then F6 with a local keyboard to bring up the AP and obtain the passphrase and management token.
+The build gives the calling builder account ownership of the image and checksum when run through sudo. Run the checksum command as that account and use Raspberry Pi Imager's custom-image workflow to write the verified SD image. Set up a local administrator with the OS provisioning flow, keep SSH opt-in, set the WLAN regulatory country for the device's location and provision the update public key. The image starts the product services at boot and selects BlueZ, `wlan0`, VC4 KMS HDMI, ALSA and `/dev/spidev0.0`. The SD image contains no deployment Bluetooth pairing, local AP password or signing private key. On first use, press F1 then F6 with a local keyboard to bring up the AP and obtain the passphrase and management token.
 
 The verifier inspects the FAT boot and ext4 root partitions, Zero 2 W DTB and firmware, boot config and root PARTUUID, AArch64 engine and linked libraries, service enablement and Pi profile. Physical boot and HDMI, RF, cartridge wiring/MCU and real-board frame rate are separate hardware follow-ups. The Debian QEMU `virt` disk under `.dev/vm` is for QEMU.

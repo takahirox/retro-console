@@ -60,14 +60,22 @@ method=disabled
 """
 
 
-def ap_status():
-    state = call(NM, "-t", "-g", "GENERAL.STATE", "connection", "show", AP_UUID, check=False)
-    active = state.returncode == 0 and state.stdout.strip() == "activated"
+def ap_status(*, local=False):
+    state = call(NM, "-t", "-g", "GENERAL.STATE,GENERAL.DBUS-PATH",
+                 "connection", "show", AP_UUID, check=False)
+    lifecycle, _, activation = state.stdout.strip().partition("\n")
+    active = state.returncode == 0 and lifecycle == "activated"
     profile = call(NM, "-t", "-e", "no", "-g", "802-11-wireless.ssid", "connection", "show",
                    AP_UUID, check=False)
     ssid = profile.stdout.strip() if profile.returncode == 0 else None
-    return {"active": active, "ssid": ssid, "address": ADDRESS if active else None,
-            "pending": PENDING.is_file()}
+    status = {"active": active, "ssid": ssid, "address": ADDRESS if active else None,
+              "pending": PENDING.is_file(), "activation": activation if active else None}
+    if local and active:
+        secret = call(NM, "--show-secrets", "-t", "-e", "no", "-g",
+                      "802-11-wireless-security.psk", "connection", "show", AP_UUID, check=False)
+        if secret.returncode == 0:
+            status["password"] = secret.stdout.strip()
+    return status
 
 
 def write_profile(path, contents):
@@ -85,14 +93,12 @@ def ap_action(action, config, payload):
     interface = config.get("ap")
     if not interface:
         raise ValueError("AP interface is disabled")
+    if action == "ap-local-status":
+        return ap_status(local=True)
     if action == "ap-local":
         if not PROFILE.is_file():
             ap_action("ap-configure", config, {"ssid": "Retro Console", "password": secrets.token_hex(8)})
-        result = ap_action("ap-stop" if ap_status()["active"] else "ap-start", config, {})
-        if result["active"]:
-            result["password"] = next((line[4:] for line in PROFILE.read_text().splitlines()
-                                       if line.startswith("psk=")), None)
-        return result
+        return ap_action("ap-stop" if ap_status()["active"] else "ap-start", config, {})
     if action == "ap-configure":
         contents = profile_text(interface, payload.get("ssid"), payload.get("password"))
         if ap_status()["active"]:
@@ -119,7 +125,7 @@ def ap_action(action, config, payload):
 
 def main():
     action, = sys.argv[1:]
-    if action in ("ap-start", "ap-stop", "ap-status", "ap-configure", "ap-local"):
+    if action in ("ap-start", "ap-stop", "ap-status", "ap-configure", "ap-local", "ap-local-status"):
         config = json.loads(CONFIG.read_text())
         result = ap_action(action, config, json.loads(sys.stdin.read(4096)))
     elif action in ("shutdown", "reboot", "update"):

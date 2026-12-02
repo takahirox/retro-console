@@ -307,10 +307,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self, action):
         try:
-            if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+            path = urlsplit(self.path).path
+            public_navigation = (
+                self.command == "GET" and path in ("/", "/watch")
+                and self.headers.get("Sec-Fetch-Mode") == "navigate"
+                and self.headers.get("Sec-Fetch-Dest") == "document"
+            )
+            site = self.headers.get("Sec-Fetch-Site")
+            if not public_navigation and site not in (None, "same-origin", "none"):
                 self.json(403, {"error": "Cross-origin access is disabled"})
                 return
-            action(urlsplit(self.path).path)
+            action(path)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
         except OverflowError as error:
