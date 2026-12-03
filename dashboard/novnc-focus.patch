@@ -1,0 +1,11 @@
+--- core/input/keyboard.js
++++ core/input/keyboard.js
+@@ -273,2 +273,3 @@
+         this._target.addEventListener('keydown', this._eventHandlers.keydown);
++        this._target.addEventListener('blur', this._eventHandlers.blur);
+         this._target.addEventListener('keyup', this._eventHandlers.keyup);
+@@ -285,3 +286,4 @@
+         this._target.removeEventListener('keydown', this._eventHandlers.keydown);
++        this._target.removeEventListener('blur', this._eventHandlers.blur);
+         this._target.removeEventListener('keyup', this._eventHandlers.keyup);
+         window.removeEventListener('blur', this._eventHandlers.blur);

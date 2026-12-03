@@ -1,7 +1,9 @@
 import {Input} from "./input.js";
+import {TV} from "./tv.js";
 
 const $ = id => document.getElementById(id);
 let session;
+let tv;
 let lastMetrics;
 let productToken = "";
 const message = text => { $("message").textContent = text; };
@@ -18,6 +20,8 @@ async function api(path, options = {}) {
 
 async function refresh() {
   const state = await api("/api/state", {headers: {"X-Product-Token": productToken}});
+  tv.update(state);
+  $("boot-message").textContent = state.boot_error || "";
   $("vm").textContent = "QEMU " + state.vm;
   $("vm").classList.toggle("active", state.vm === "running");
   $("power").disabled = state.vm !== "running";
@@ -54,21 +58,45 @@ function action(action, fields = {}) {
 
 async function init() {
   session = await api("/api/session");
-  $("console").href = session.product + "/";
-  $("viewer").href = session.product + "/watch";
+  tv = new TV(session);
+  initPanels();
   await refresh();
-  let polling = false;
-  setInterval(async () => {
-    if (polling) return;
-    polling = true;
+  const poll = async () => {
     try { await refresh(); } catch (error) { message(error.message); }
-    finally { polling = false; }
-  }, 1200);
+    setTimeout(poll, $("vm").textContent === "QEMU starting" ? 150 : 1200);
+  };
+  setTimeout(poll, 1200);
   new Input($("input"), document.querySelectorAll("[data-pad]"), body =>
     api("/api/input", {method: "POST", body}));
 }
 
-for (const name of ["boot", "power", "attach", "remove", "drop", "eject", "service-restart"]) {
+function initPanels() {
+  const tabs = [...document.querySelectorAll("[data-panel]")];
+  const paths = {management: "/", phone: "/watch"};
+  const load = (panel, fragment = "") => {
+    $(panel + "-frame").src = session.preview + paths[panel] + fragment;
+  };
+  const show = (panel, fragment) => {
+    tv.blur();
+    for (const tab of tabs) {
+      const visible = tab.dataset.panel === panel;
+      tab.setAttribute("aria-pressed", visible);
+      $(tab.dataset.panel + "-panel").hidden = !visible;
+    }
+    if (panel in paths && (fragment || !$(panel + "-frame").hasAttribute("src"))) load(panel, fragment);
+  };
+  for (const tab of tabs) tab.onclick = () => show(tab.dataset.panel);
+  for (const panel of Object.keys(paths)) $("reload-" + panel).onclick = () => load(panel);
+  window.addEventListener("message", event => {
+    if (event.origin === session.preview && event.source === $("management-frame").contentWindow
+        && typeof event.data?.watch === "string" && /^(#[\w-]{1,128})?$/.test(event.data.watch)) {
+      show("phone", event.data.watch);
+    }
+  });
+}
+
+for (const name of ["boot", "power", "attach", "remove", "drop", "eject", "service-restart",
+                    "attach-update", "detach-update"]) {
   $(name).onclick = () => operate(() => action(name));
 }
 $("pair-failure").onclick = () => operate(async () => {
