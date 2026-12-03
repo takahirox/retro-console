@@ -58,16 +58,44 @@ CLOUD
             *) accel=tcg; cpu=cortex-a72; audio=none; display=none ;;
         esac
         extra=()
-        if [ -n "${VM_VNC:-}" ]; then extra+=(-vnc "$VM_VNC"); fi
-        exec qemu-system-aarch64 -machine "virt,accel=${VM_ACCEL:-$accel}" \
+        gpu=virtio-gpu-pci
+        case "${2:-}" in
+            --browser-display)
+                display=none
+                audio=none
+                gpu+=,xres=640,yres=480
+                mkdir -p -m 700 .dev/vm/browser
+                extra+=(-vnc unix:.dev/vm/browser/display.sock,connections=1)
+                ;;
+            "")
+                display=${VM_DISPLAY:-$display}
+                audio=${VM_AUDIO:-$audio}
+                if [ -n "${VM_VNC:-}" ]; then extra+=(-vnc "$VM_VNC"); fi
+                ;;
+            *) echo 'Usage: scripts/vm boot [--browser-display]' >&2; exit 2 ;;
+        esac
+        # Serialize CLI and dashboard boots before QEMU touches the monitor or disk.
+        exec python3 -c '
+import fcntl
+import os
+import sys
+
+lock = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("The VM for this worktree is already starting or running.")
+os.set_inheritable(lock, True)
+os.execvp(sys.argv[2], sys.argv[2:])
+' "$vm_dir/boot.lock" qemu-system-aarch64 -machine "virt,accel=${VM_ACCEL:-$accel}" \
             -cpu "${VM_CPU:-$cpu}" -smp 4 -m 3072 \
             -bios "$firmware" \
             -drive "file=$vm_dir/guest.qcow2,if=virtio,format=qcow2" \
             -drive "file=$vm_dir/seed.iso,if=virtio,format=raw,readonly=on" \
             -netdev "user,id=net,hostfwd=tcp:127.0.0.1:$ssh_port-:22,hostfwd=tcp:127.0.0.1:$product_port-:8080" -device virtio-net-pci,netdev=net \
-            -device virtio-gpu-pci -device qemu-xhci -device usb-kbd -device usb-tablet \
-            -audiodev "${VM_AUDIO:-$audio},id=audio" -device ich9-intel-hda -device hda-output,audiodev=audio \
-            -display "${VM_DISPLAY:-$display}" -serial stdio -monitor none -qmp "unix:$qmp,server=on,wait=off" ${extra[@]+"${extra[@]}"}
+            -device "$gpu" -device qemu-xhci -device usb-kbd -device usb-tablet \
+            -audiodev "$audio,id=audio" -device ich9-intel-hda -device hda-output,audiodev=audio \
+            -display "$display" -serial stdio -monitor none -qmp "unix:$qmp,server=on,wait=off" ${extra[@]+"${extra[@]}"}
         ;;
     provision)
         ssh_guest 'cloud-init status --wait && sudo apt-get update &&

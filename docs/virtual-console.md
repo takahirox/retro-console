@@ -2,15 +2,16 @@
 
 ## First-time QEMU setup
 
-On Apple Silicon macOS, install QEMU and cdrtools, then run these commands from the repository root. QEMU uses local disk and binds the SSH and product port forwards to loopback.
+On Apple Silicon macOS, install QEMU, cdrtools and Python 3.11 or newer. Use a current browser with WebSockets, Canvas, Web Audio and the Fullscreen API. From the repository root:
 
 ```sh
-brew install qemu cdrtools
+brew install qemu cdrtools python
 scripts/vm setup
-scripts/vm boot
+scripts/dashboard setup
+scripts/dashboard
 ```
 
-In a second terminal, provision the guest and install the product. Provisioning needs Internet access for the pinned base image, Cargo dependencies and Debian packages. Playing a game and sharing it on the local network are offline.
+Open the loopback dashboard at `http://127.0.0.1:8787` if it does not open automatically. Click **Boot VM**. The Virtual TV starts displaying QEMU during boot. On a new disk, use a second terminal once to provision the guest and install the product:
 
 ```sh
 scripts/vm provision
@@ -19,9 +20,34 @@ scripts/vm install
 scripts/vm ssh 'cd retro-console && scripts/guest fixtures'
 ```
 
-The installation enables `retro-display.service`, `retro-console.service` and the QEMU-only `retro-virtual.service`. Reboot the guest to test startup, or quit SSH and start using the running product. The QEMU display shows the launcher and the product web UI listens at `http://127.0.0.1:8080` on the Mac. Set `SSH_PORT` and `PRODUCT_PORT` consistently across terminals if the defaults conflict. Use `VM_DISPLAY=none` with `scripts/qmp key` and `scripts/qmp screen` for headless checks. The native display uses the QEMU graphics device and audio uses the QEMU HDA device. QEMU can run with TCG when hardware acceleration is unavailable.
+Setup downloads the pinned Debian image, guest tools and host browser dependencies. The installation enables `retro-display.service`, `retro-console.service` and the QEMU-only `retro-virtual.service`. Once installed, the guest boots straight to the SDL launcher. The virtual TV, local play and device testing work offline. The product and SSH port forwards bind to loopback. Set `SSH_PORT` and `PRODUCT_PORT` consistently across terminals if their defaults (2222 and 8080) are occupied. Set `scripts/dashboard --port PORT` for a dashboard port conflict.
 
-On AArch64 Linux, the same scripts need QEMU, `genisoimage` or a compatible `mkisofs`, and an AArch64 UEFI firmware path in `VM_FIRMWARE` if it is outside QEMU's lookup path. On Linux the default accelerator and display are KVM and GTK. Override with `VM_ACCEL=tcg VM_CPU=cortex-a72 VM_DISPLAY=none` where needed.
+On AArch64 Linux, use QEMU and `genisoimage` or a compatible `mkisofs`, and set `VM_FIRMWARE` to an AArch64 UEFI firmware path if it is outside QEMU's lookup path. Linux defaults to KVM and GTK for native CLI operation. Use `VM_ACCEL=tcg VM_CPU=cortex-a72` where hardware acceleration is unavailable.
+
+## Operate the browser dashboard
+
+![Virtual TV playing the FC fixture alongside guest and device controls](screenshots/dashboard-live-fc.png)
+
+1. Click the **Virtual TV** or **Focus keyboard** to send keyboard and pointer events to the guest. Use the launcher and Settings keys below. Click the F1–F12 buttons to send keys that macOS or the browser intercepts. Clicking elsewhere releases the TV keyboard. **Fullscreen** enlarges the guest framebuffer while retaining its aspect ratio and the function-key row.
+2. In **Guest management**, enter the management token shown by F1 in the TV. Import a fixture or use the product's library, controller and sharing controls. To display guest metrics on the dashboard, enter the same token in **Observe**. The management panel and the dashboard's observation form each hold their token in page memory.
+3. Use **Virtual controller** to attach a Bluetooth test device, then discover and pair it in guest Settings (F2, F3) or Guest management. Use the pad or browser gamepad to send uinput events through the virtual controller. You can also focus the pad and use its keyboard bindings. The TV keyboard uses the QEMU virtual USB keyboard.
+4. Insert a fixture in **Virtual cartridge reader**, read it with F7 in local Settings or **Read cartridge** in Guest management, and test faults with the reader selector. **Refresh** in **Guest journal** reads the actual service journal. For updates, prepare the FAT image as described below, then use **Attach image**, F8 in Settings, and **Detach**. The default image is `.dev/update.img`. Set a different host path with `scripts/dashboard --update-image PATH`.
+5. Use **Power button** for orderly guest shutdown. **Boot VM** starts the same disk and the TV reconnects. Closing the page or dashboard process leaves the VM running. Restart `scripts/dashboard` with the same VM configuration and reload the page to restore the display. If another dashboard page has the TV open, close it or wait for its connection to time out, then use **Reconnect**.
+
+### Browser game audio and phone viewer
+
+![Embedded guest phone receiver playing an FC fixture](screenshots/dashboard-phone.png)
+
+In Guest management, enable sharing and click **Open viewer**, or enter a viewing token in **Phone viewer & audio**. The receiver opens in the dashboard. Click **Enable audio** once to start Web Audio and use **Mute** to silence it. The receiver keeps playing when you return to Virtual TV. Keep other phone receivers muted if you are listening through the dashboard. For the virtual TV alone, leave sharing and the Wi-Fi AP off.
+
+Browser audio is the emulator PCM from the guest's phone stream. It requires the guest service, product sharing and a connected viewer, and can skip samples if frames are dropped. The dashboard boot profile gives the guest its normal virtual HDA device and routes host HDA playback to QEMU's silent backend. To hear the guest's local SDL/ALSA path through QEMU host audio, shut down gracefully and use `VM_DISPLAY=cocoa scripts/vm boot` on macOS. Use the guest frontend regression in `scripts/guest check` to verify the local SDL audio path independently of browser sharing. The native CLI also supports `VM_DISPLAY=none` with `scripts/qmp key` and `scripts/qmp screen` for headless checks.
+
+### Connection and recovery
+
+- **Browser display unavailable** means the current VM does not advertise the dashboard's private VNC endpoint. Continue using its existing display or shut it down with **Power button** (or `scripts/qmp power`) and click **Boot VM** when QEMU is off. This reuses the same disk. The dashboard keeps an already-running VM in place.
+- **Boot failed** shows the end of `.dev/vm/dashboard-vm.log`. Correct any occupied SSH or product port before retrying. Use the port values of the running VM when restarting the dashboard.
+- If a guest panel opens before HTTP is ready, use its **Reload** button after the launcher and guest service start. Use the current viewing token after stopping and restarting sharing.
+- If the TV has focus and a browser shortcut intercepts a function key, click the corresponding TV button. Use **Reconnect** after a display transport failure. For a shortcut the host reserves, use the keyboard controls in the fullscreen toolbar.
 
 ## Use the product
 
@@ -38,7 +64,9 @@ The SDL command-line workflow is available without product service setup. Run `s
 
 ```mermaid
 flowchart LR
-    dashboard["Host dashboard and CLI"] -->|boot, power button, USB and display| qemu["QEMU virt"]
+    dashboard["Host dashboard and CLI"] -->|boot, power button and USB| qemu["QEMU virt"]
+    dashboard <-->|noVNC via loopback WebSocket and Unix VNC socket| qemu
+    dashboard <-->|isolated loopback preview| web
     dashboard -->|test peripheral control| virtual["Guest BlueZ double, uinput and virtual MCU"]
     browser["Phone or PC browser"] -->|LAN or loopback port forward| web["Guest HTTP and DEFLATE / PCM encoder"]
     web <-->|local command and frame pipes| console["Rust console and shared FC / SFC cores"]
@@ -66,15 +94,19 @@ flowchart LR
 | Cartridge | Shared serialized reader, bounds, CRCs, progress and errors, Rust emulator load | QEMU-only simulated MCU serving original fixtures | spidev transfer timing, MCU firmware, physical FC/SFC cartridge buses and electrical validation |
 | Saves, update and power | Content-addressed atomic FC battery RAM, signed application release install and rollback, systemd power control | Guest ext4, QEMU USB FAT block device and virtual power | Removable-media behavior, SD durability and power interruption on the physical board |
 | Pi deployment | Same locked AArch64 executable and application source, enabled services and Pi settings | Offline partition, boot, ELF and dependency inspection | Actual Zero 2 W/WH boot and hardware qualification |
-| Dashboard | QMP plus QEMU test controls, product status and guest journal | Host-only loopback page and developer SSH for test operations | None for the dashboard |
+| Dashboard | QEMU display and USB input, QMP, product UI and guest journal | Loopback noVNC bridge, isolated guest web panels and developer SSH | None for the dashboard |
 
 The stream carries big-endian 32-bit packet lengths. Each frame includes width, height, audio rate/channels, peak, zlib-compressed RGBA size and data, then interleaved little-endian signed 16-bit PCM. A zero-length packet keeps an idle connection open. The browser uses `DecompressionStream`, Canvas and Web Audio. It reconnects after a game transition. The encoder runs only with sharing enabled and a receiver connected, and slow receivers skip stale frames. This keeps local output independent and preserves the existing receiver. At high visual complexity, full RGBA with per-frame DEFLATE can use much more bandwidth than an inter-frame codec and may drop video and its associated audio. H.264 would reduce network load while requiring a codec pipeline and device-specific hardware or a software CPU budget. See the measured fixture sample in [validation results](validation-issue-7.md).
 
+### Host dashboard boundaries and dependencies
+
+Dashboard boot selects `-display none -vnc unix:.dev/vm/browser/display.sock,connections=1`. The Unix socket lives in a worktree directory with owner-only access. The bridge binds to an ephemeral IPv4 loopback port and requires the dashboard's exact HTTP origin, target host and per-process session token. It admits one TV connection, bounds handshake and message resources and closes the Unix connection on browser or server disconnect. QEMU releases its held VNC keys on disconnect. noVNC is patched to release keys on canvas blur as well as window blur.
+
+The two guest panels use another ephemeral loopback HTTP origin. The host forwards a fixed set of paths to the product port, preserves the guest's token checks, and permits framing of just the proxied management and viewer documents by the dashboard origin. The guest listens as before. Its direct production frames are still disallowed. The embedded management links route to the dashboard's single phone receiver. The viewer receives no dashboard credentials.
+
+`scripts/dashboard setup` verifies and extracts [noVNC 1.6.0](https://github.com/novnc/noVNC/tree/v1.6.0) (MPL 2.0 core and bundled pako under MIT), applies the local focus patch, and installs [websockets 15.0.1](https://github.com/python-websockets/websockets/tree/15.0.1) (BSD-3-Clause) into an isolated Python environment under `.dev/dashboard`. These dependencies are host-only. The Pi installation still uses the existing guest web assets and standalone services.
+
 ## Test with and without the dashboard
-
-Start the optional host dashboard with `scripts/dashboard`. Boot or send the VM its power button, open the product UI or viewing page, attach a controller or fixture, inject a pairing or cartridge fault, and inspect actual guest state and journal. Its product token field grants observation of the guest's management state for this browser session. Closing the dashboard leaves the guest running. The browser gamepad and dashboard pad generate guest uinput events only after the product connects to the virtual controller.
-
-![Dashboard observing a guest cartridge CRC error](screenshots/product-dashboard.png)
 
 Without the dashboard, use the native QEMU display or QMP and pass device commands over the development SSH connection. This controls the QEMU-only hardware double. The guest launcher, management page and viewer continue to operate when SSH disconnects.
 
@@ -92,7 +124,7 @@ scripts/qmp key f1
 scripts/qmp screen .dev/product-display.png
 ```
 
-Run the same cases with the dashboard's attach, insert, fault and pad controls. Reproduce browser, AP, cartridge protocol and product-power checks using the commands in [validation results](validation-issue-7.md). The included fixtures are original CC0 diagnostics. FC and SFC controller fixtures change their colors on input, FC also produces a pulse, FC Motion moves a sprite, and FC Battery increments cartridge PRG RAM on entry.
+Run the same cases with the dashboard's attach, insert, fault and pad controls. Reproduce the embedded TV and browser checks using [Issue #9 validation](validation-issue-9.md). The [Issue #7 results](validation-issue-7.md) cover the original AP, cartridge protocol and product power checks. The included fixtures are original CC0 diagnostics. FC and SFC controller fixtures change their colors on input, FC also produces a pulse, FC Motion moves a sprite, and FC Battery increments cartridge PRG RAM on entry.
 
 ![Actual QEMU SDL output](screenshots/product-local-fc.png)
 

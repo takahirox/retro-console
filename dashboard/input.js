@@ -53,9 +53,10 @@ export class Input {
     this.stage = stage;
     this.keys = 0;
     this.pointers = new Map();
-    this.lastInput = "";
+    this.lastInput = JSON.stringify({mask: 0, devices: []});
     this.lastSent = 0;
     this.inFlight = false;
+    this.retryAfter = 0;
     this.mode = "standard";
     this.bindings = null;
 
@@ -127,11 +128,13 @@ export class Input {
     }
     const body = JSON.stringify({mask, devices});
     const now = performance.now();
+    if (now < this.retryAfter) return;
     if (body === this.lastInput && (!devices.length || now - this.lastSent < 250)) return;
     this.inFlight = true;
     this.send(body).then(() => {
       this.lastInput = body;
       this.lastSent = now;
-    }).catch(() => {}).finally(() => { this.inFlight = false; });
+    }).catch(() => { this.retryAfter = performance.now() + 250; })
+      .finally(() => { this.inFlight = false; });
   }
 }

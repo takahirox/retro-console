@@ -16,12 +16,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
+from display import Bridge, VNC_SOCKET
+from preview import Preview
 from qmp import Monitor, ROOT
 
 FILES = {
     "/": ("index.html", "text/html"), "/dashboard.js": ("dashboard.js", "text/javascript"),
     "/input.js": ("input.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
+    "/tv.js": ("tv.js", "text/javascript"),
 }
+NOVNC = ROOT / ".dev/dashboard/noVNC-1.6.0"
 VM = ROOT / "scripts/vm"
 MAX_ROM = 4 * 1024 * 1024 + 512
 BUTTONS = ("South", "East", "West", "North", "L", "R", "Select", "Start",
@@ -32,11 +36,13 @@ OPERATIONS = {
 
 
 class Dashboard:
-    def __init__(self, port):
+    def __init__(self, port, update_image):
         self.token = secrets.token_urlsafe(24)
         self.process = None
         self.lock = threading.Lock()
         self.product = f"http://127.0.0.1:{port}"
+        self.update_image = update_image
+        self.log = ROOT / ".dev/vm/dashboard-vm.log"
 
     def exec(self, command, *, data=None, timeout=8):
         result = subprocess.run([VM, *command], input=data, capture_output=True, timeout=timeout)
@@ -48,10 +54,26 @@ class Dashboard:
     def status(self):
         try:
             with Monitor() as monitor:
-                return monitor.call("query-status")["status"]
+                result = {"vm": monitor.call("query-status")["status"], "display": False}
+                try:
+                    vnc = monitor.call("query-vnc")
+                    result["display"] = (vnc.get("family") == "unix"
+                                         and vnc.get("service") == VNC_SOCKET
+                                         and Path(VNC_SOCKET).is_socket())
+                except ValueError:
+                    pass
+                return result
         except (OSError, ValueError):
             with self.lock:
-                return "starting" if self.process and self.process.poll() is None else "off"
+                code = self.process.poll() if self.process else 0
+                if code is None:
+                    return {"vm": "starting", "display": False}
+                result = {"vm": "off", "display": False}
+                if code:
+                    with self.log.open("rb") as log:
+                        log.seek(max(0, self.log.stat().st_size - 400))
+                        result["boot_error"] = log.read().decode(errors="replace").strip()
+                return result
 
     def boot(self):
         with self.lock:
@@ -62,11 +84,10 @@ class Dashboard:
                     return
             except (OSError, ValueError):
                 pass
-            log = ROOT / ".dev/vm/dashboard-vm.log"
-            if not log.parent.is_dir():
+            if not (self.log.parent / "guest.qcow2").is_file():
                 raise ValueError("Run scripts/vm setup first")
-            with log.open("wb") as output:
-                self.process = subprocess.Popen([VM, "boot"], stdin=subprocess.DEVNULL,
+            with self.log.open("wb") as output:
+                self.process = subprocess.Popen([VM, "boot", "--browser-display"], stdin=subprocess.DEVNULL,
                     stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
 
     def power(self):
@@ -132,7 +153,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+                         f"default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; "
+                         f"frame-src {self.app.preview}; img-src 'self' data:; "
+                         f"connect-src 'self' {self.app.display_url}")
         self.end_headers()
         self.wfile.write(data)
 
@@ -147,8 +170,18 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "GET" and self.path in FILES:
                 name, mime = FILES[self.path]
                 self.send_data(200, (ROOT / "dashboard" / name).read_bytes(), mime)
+            elif self.command == "GET" and self.path.startswith("/novnc/"):
+                parts = self.path.removeprefix("/novnc/").split("/")
+                asset = NOVNC.joinpath(*parts)
+                if (parts[0] in ("core", "vendor") and all(
+                        part and part not in (".", "..") for part in parts)
+                        and asset.suffix == ".js" and asset.is_file()):
+                    self.send_data(200, asset.read_bytes(), "text/javascript")
+                else:
+                    self.send_data(404, {"error": "Unknown noVNC module"})
             elif self.command == "GET" and self.path == "/api/session":
-                self.send_data(200, {"token": self.app.token, "product": self.app.product})
+                self.send_data(200, {"token": self.app.token, "preview": self.app.preview,
+                                     "display": self.app.display_url})
             elif hmac.compare_digest(self.headers.get("Authorization", "").encode("latin-1"),
                                      ("Bearer " + self.app.token).encode()):
                 method()
@@ -164,7 +197,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def get(self):
         if self.path == "/api/state":
-            result = {"vm": self.app.status()}
+            result = self.app.status()
             if token := self.headers.get("X-Product-Token"):
                 try:
                     result["product"] = self.app.guest(token)
@@ -205,6 +238,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.app.device(payload)
             elif action == "service-restart":
                 self.app.exec(["ssh", "sudo systemctl restart retro-console.service"], timeout=45)
+            elif action in ("attach-update", "detach-update"):
+                with self.app.lock, Monitor() as monitor:
+                    if action == "attach-update":
+                        if not self.app.update_image.is_file():
+                            raise ValueError("Update image missing. Prepare .dev/update.img or set --update-image.")
+                        monitor.attach_update(self.app.update_image)
+                    else:
+                        monitor.detach_update()
             else:
                 raise ValueError("Unknown dashboard operation")
         elif self.path == "/api/input":
@@ -224,19 +265,31 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--update-image", type=Path, default=Path(".dev/update.img"))
     args = parser.parse_args()
     os.chdir(ROOT)
-    app = Dashboard(int(os.environ.get("PRODUCT_PORT", "8080")))
-    with Server(("127.0.0.1", args.port), app) as server:
+    product_port = int(os.environ.get("PRODUCT_PORT", "8080"))
+    app = Dashboard(product_port, args.update_image)
+    if not 0 <= args.port <= 65535:
+        parser.error("--port must be between 0 and 65535")
+    try:
+        server = Server(("127.0.0.1", args.port), app)
+    except OSError as error:
+        parser.exit(1, f"Cannot listen on 127.0.0.1:{args.port}. {error}. Set a free --port.\n")
+    with server:
         url = f"http://127.0.0.1:{server.server_port}"
-        print("Retro Console dashboard " + url, flush=True)
-        signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
-        if not args.no_browser:
-            webbrowser.open(url)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+        bridge = Bridge(url, app.token)
+        with Preview(product_port, url) as preview, bridge.start() as display_url:
+            app.preview = "http://" + preview.authority
+            app.display_url = display_url
+            print("Retro Console dashboard " + url, flush=True)
+            signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+            if not args.no_browser:
+                webbrowser.open(url)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
 
 
 if __name__ == "__main__":
