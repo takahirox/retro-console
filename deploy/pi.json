@@ -1,5 +1,0 @@
-{
-  "profile": "pi-zero-2",
-  "ap": "wlan0",
-  "reader": {"backend": "spi", "path": "/dev/spidev0.0"}
-}

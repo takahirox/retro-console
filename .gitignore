@@ -1,7 +1,0 @@
-/.dev/
-/target/
-/dashboard/__pycache__/
-/product/__pycache__/
-/deploy/__pycache__/
-/tests/__pycache__/
-/scripts/__pycache__/
